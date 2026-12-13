@@ -25,8 +25,10 @@ struct MimiAIStockApp: App {
                 .onChange(of: scenePhase) { newPhase in
                     switch newPhase {
                     case .active:
+                        vm.onForegroundResumed()
                         Task { await vm.automation?.onAppBecameActive() }
                     case .background:
+                        vm.onBackgroundEntered()
                         vm.automation?.onAppEnteredBackground()
                         Self.scheduleBackgroundRefresh()
                     default:

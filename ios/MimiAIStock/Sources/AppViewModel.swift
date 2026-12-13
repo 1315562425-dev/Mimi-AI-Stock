@@ -16,6 +16,8 @@ final class AppViewModel: ObservableObject {
     let reviewService: DailyReviewService?
     let deepSeek: DeepSeekService?
     let alertService: SmartAlertService?
+    let intradayOpportunity: IntradayOpportunityService?
+    private var intradayTimer: Timer?
 
     @Published var initError: String = ""
     @Published var healthItems: [HealthCheckItem] = []
@@ -81,6 +83,15 @@ final class AppViewModel: ObservableObject {
     @Published var alertStatusMessage: String = ""
     @Published var hasTodayReview: Bool = false
 
+    // 盘中机会（前台定时扫描）
+    @Published var intradayOpportunityResult: IntradayOpportunityResult? = nil
+    @Published var isScanningIntradayOpportunity: Bool = false
+    @Published var intradayAutoScanEnabled: Bool = false {
+        didSet { rescheduleIntradayTimer() }
+    }
+    @Published var intradaySimTest: Bool = false
+    public let intradayScanIntervalSeconds: TimeInterval = 180
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -103,6 +114,7 @@ final class AppViewModel: ObservableObject {
             let review = DailyReviewService(db: database, repo: repository, paper: paper)
             let ds = DeepSeekService(db: database)
             let alerts = SmartAlertService(db: database)
+            let intraOpp = IntradayOpportunityService(repo: repository, db: database, alertService: alerts)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -116,6 +128,7 @@ final class AppViewModel: ObservableObject {
             self.reviewService = review
             self.deepSeek = ds
             self.alertService = alerts
+            self.intradayOpportunity = intraOpp
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             _ = review.checkAndCatchUp()
@@ -137,6 +150,7 @@ final class AppViewModel: ObservableObject {
             self.reviewService = nil
             self.deepSeek = nil
             self.alertService = nil
+            self.intradayOpportunity = nil
             self.initError = error.localizedDescription
         }
     }
@@ -458,6 +472,44 @@ final class AppViewModel: ObservableObject {
             takeProfitRR: takeProfitRR, maxHoldDays: maxHoldDays
         )
         experimentalStrategies = ModelSelfEvaluator.listExperiments(db: db)
+    }
+
+    // MARK: - 盘中机会前台定时扫描（锁屏后台受 iOS 系统限制，不承诺后台每30秒持续扫描）
+    func onForegroundResumed() {
+        rescheduleIntradayTimer()
+    }
+
+    func onBackgroundEntered() {
+        intradayTimer?.invalidate()
+        intradayTimer = nil
+    }
+
+    private func rescheduleIntradayTimer() {
+        intradayTimer?.invalidate()
+        intradayTimer = nil
+        guard intradayAutoScanEnabled else { return }
+        intradayTimer = Timer.scheduledTimer(withTimeInterval: intradayScanIntervalSeconds, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.runIntradayOpportunityScan()
+            }
+        }
+    }
+
+    func runIntradayOpportunityScan() async {
+        guard let intradayOpportunity, !isScanningIntradayOpportunity else { return }
+        isScanningIntradayOpportunity = true
+        defer {
+            isScanningIntradayOpportunity = false
+            refreshAlertsState()
+            refreshLocalDiagnostics()
+        }
+        let cash = paperSummary?.cash ?? 10000.0
+        let totalEq = paperSummary?.total ?? 10000.0
+        intradayOpportunityResult = await intradayOpportunity.scanIntraday(
+            simTest: intradaySimTest,
+            availCash: cash,
+            totalEquity: totalEq
+        )
     }
 
     // MARK: - DeepSeek API 管理、按需分析与费用统计

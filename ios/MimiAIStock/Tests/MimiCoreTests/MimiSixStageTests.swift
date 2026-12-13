@@ -172,4 +172,22 @@ final class MimiSixStageTests: XCTestCase {
         // 验证正式算法门槛仍为 80
         XCTAssertEqual(StockScorer.defaultMinScore, 60.0)
     }
+
+    // MARK: 盘中机会扫描（休市拦截 & 80分门槛保护）
+    func testIntradayOpportunityClosedMarketGuard() async throws {
+        let db = try MimiDatabase(path: ":memory:")
+        let repo = MarketRepository(db: db)
+        let service = IntradayOpportunityService(repo: repo, db: db)
+
+        // 周末休市时段（2026-12-13 周日）禁止实盘扫描
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        let sunday = f.date(from: "2026-12-13 10:30:00")!
+
+        let res = await service.scanIntraday(simTest: false, now: sunday)
+        XCTAssertEqual(res.formalPicks.count, 0)
+        XCTAssertEqual(res.watchPicks.count, 0)
+        XCTAssertTrue(res.message.contains("不执行实盘盘中扫描"))
+    }
 }

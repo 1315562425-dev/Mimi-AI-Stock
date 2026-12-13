@@ -59,6 +59,9 @@ struct StockScreenerView: View {
                     }
                     .cardStyle()
 
+                    // 0. 盘中机会（前台定时扫描，严格 80 分门槛）
+                    IntradayOpportunitySection(vm: vm)
+
                     // 1. 正式精选（≥80分）
                     HStack {
                         Text("正式精选（≥80分）")
@@ -514,5 +517,162 @@ private struct DiagnosticWatchStockCard: View {
                 .foregroundColor(MimiTheme.textMuted)
         }
         .cardStyle()
+    }
+}
+
+private struct IntradayOpportunitySection: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var expanded: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("盘中机会（前台定时扫描）")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                    Text("前台每3分钟扫描 · 后台受iOS系统调度限制")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+                Spacer()
+                Button(expanded ? "收起" : "展开") {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                }
+                .font(.caption.bold())
+                .foregroundColor(MimiTheme.accentBlue)
+            }
+
+            if expanded {
+                HStack(spacing: 10) {
+                    Toggle("前台自动", isOn: $vm.intradayAutoScanEnabled)
+                        .font(.caption2)
+                        .foregroundColor(.white)
+                        .tint(MimiTheme.accentBlue)
+                    Toggle("模拟演练", isOn: $vm.intradaySimTest)
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                        .tint(MimiTheme.warnAmber)
+                    Button {
+                        Task { await vm.runIntradayOpportunityScan() }
+                    } label: {
+                        if vm.isScanningIntradayOpportunity {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Text("立即扫描")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(MimiTheme.accentBlue)
+                                .foregroundColor(.white)
+                                .cornerRadius(6)
+                        }
+                    }
+                    .disabled(vm.isScanningIntradayOpportunity)
+                }
+
+                if let res = vm.intradayOpportunityResult {
+                    Divider().background(MimiTheme.border)
+                    HStack {
+                        Text("源：\(res.source)（\(res.statusLabel)）")
+                        Spacer()
+                        Text("更新：\(res.updatedAt)")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(res.isDegraded ? MimiTheme.warnAmber : MimiTheme.textMuted)
+
+                    Text(res.message)
+                        .font(.caption)
+                        .foregroundColor(res.formalPicks.isEmpty ? MimiTheme.warnAmber : MimiTheme.okGreen)
+
+                    ForEach(res.riskWarnings, id: \.self) { w in
+                        Text("⚠️ \(w)")
+                            .font(.caption2)
+                            .foregroundColor(MimiTheme.warnAmber)
+                    }
+
+                    if !res.formalPicks.isEmpty {
+                        Text("盘中正式精选（≥80分 · \(res.formalPicks.count)/5只）")
+                            .font(.caption.bold())
+                            .foregroundColor(MimiTheme.stockUp)
+                        ForEach(res.formalPicks) { item in
+                            IntradayOpportunityCard(item: item)
+                        }
+                    }
+
+                    if !res.watchPicks.isEmpty {
+                        Text("盘中观察机会（<80分 · 未达正式标准，不伪装精选）")
+                            .font(.caption.bold())
+                            .foregroundColor(MimiTheme.warnAmber)
+                        ForEach(res.watchPicks) { item in
+                            IntradayOpportunityCard(item: item)
+                        }
+                    }
+                } else {
+                    Text("点击「立即扫描」或开启「前台自动」，在交易时段定时扫描 A 股盘中机会。")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+            }
+        }
+        .cardStyle()
+    }
+}
+
+private struct IntradayOpportunityCard: View {
+    let item: IntradayOpportunityItem
+
+    var body: some View {
+        let p = item.tradePlan
+        let isBuyReady = (p.status == .ready)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(item.isFormal ? "正式精选" : "观察机会")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((item.isFormal ? MimiTheme.stockUp : MimiTheme.warnAmber).opacity(0.2))
+                    .foregroundColor(item.isFormal ? MimiTheme.stockUp : MimiTheme.warnAmber)
+                    .cornerRadius(4)
+
+                Text("\(item.name) \(item.code)")
+                    .font(.caption.bold())
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                Spacer()
+
+                Text(String(format: "%.2f (%+.2f%%) · %.1f分", item.price, item.pctChg, item.score))
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundColor(MimiTheme.pnlColor(item.pctChg))
+            }
+
+            HStack {
+                Text("买入：\(String(format: "%.2f~%.2f", p.entryLow, p.entryHigh)) · 突破：\(String(format: "%.2f", p.breakoutPrice))")
+                Spacer()
+                Text(isBuyReady ? "可以买入" : "等待（不追高）")
+                    .font(.caption2.bold())
+                    .foregroundColor(isBuyReady ? MimiTheme.stockUp : MimiTheme.warnAmber)
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundColor(.white)
+
+            HStack {
+                Text("止损：\(String(format: "%.2f", p.stopLoss))")
+                    .foregroundColor(MimiTheme.stockDown)
+                Spacer()
+                Text("止盈1：\(String(format: "%.2f", p.takeProfit1)) · 止盈2：\(String(format: "%.2f", p.takeProfit2))")
+                    .foregroundColor(MimiTheme.stockUp)
+            }
+            .font(.caption2.monospacedDigit())
+
+            Text("触发：\(item.triggerReason) | 风险：\(item.riskHint)")
+                .font(.caption2)
+                .foregroundColor(MimiTheme.textMuted)
+        }
+        .padding(10)
+        .background(MimiTheme.bgMain)
+        .cornerRadius(8)
     }
 }
