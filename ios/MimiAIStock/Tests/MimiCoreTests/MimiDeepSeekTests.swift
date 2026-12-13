@@ -197,4 +197,43 @@ final class MimiDeepSeekTests: XCTestCase {
         XCTAssertTrue(preview.contains("脱敏"))
         XCTAssertFalse(preview.contains("sk-"))
     }
+
+    func testConcurrentCallsRespectDailyLimit() async throws {
+        let db = try MimiDatabase(path: ":memory:")
+        let kc = MockKeychainStore()
+        let transport = MockDeepSeekTransport()
+        let ds = DeepSeekService(db: db, keychain: kc, transport: transport)
+        _ = ds.saveAPIKey("sk-concurrent-test")
+
+        var cfg = DeepSeekBudgetConfig()
+        cfg.dailyCallLimit = 2
+        ds.saveConfig(cfg)
+
+        transport.handler = { _, _, _ in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            let resp: [String: Any] = [
+                "choices": [["message": ["content": "{\"decision\":\"买入\",\"alignment\":\"一致\",\"reasons\":[\"强\"],\"main_risk\":\"波动\",\"wait_condition\":\"回踩\",\"summary\":\"可行\"}"]]],
+                "usage": ["prompt_tokens": 100, "completion_tokens": 50, "prompt_cache_hit_tokens": 0, "total_tokens": 150]
+            ]
+            return (try JSONSerialization.data(withJSONObject: resp), 200)
+        }
+
+        let items = (1...4).map { makeSampleWatchlistItem(code: String(format: "00000%d", $0)) }
+        let results = await withTaskGroup(of: DeepSeekStockAnalysis.self) { group in
+            for it in items {
+                group.addTask {
+                    await ds.analyzeCandidate(it, tradeDate: "2026-12-13", marketAdvice: "适合操作")
+                }
+            }
+            var arr: [DeepSeekStockAnalysis] = []
+            for await r in group { arr.append(r) }
+            return arr
+        }
+
+        let liveCount = results.filter { $0.origin == .deepseekLive }.count
+        let fallbackCount = results.filter { $0.origin == .localRule }.count
+        XCTAssertEqual(liveCount, 2, "并发调用也必须严格受限于每日 2 次上限")
+        XCTAssertEqual(fallbackCount, 2)
+        XCTAssertEqual(transport.callCount, 2)
+    }
 }

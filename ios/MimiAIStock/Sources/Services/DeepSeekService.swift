@@ -119,9 +119,10 @@ public struct DeepSeekDailyUsage: Codable, Equatable {
     public var promptTokens: Int
     public var completionTokens: Int
     public var cacheHitTokens: Int
+    public var apiTotalTokens: Int?
     public var estimatedCostUSD: Double
 
-    public var totalTokens: Int { promptTokens + completionTokens }
+    public var totalTokens: Int { apiTotalTokens ?? (promptTokens + completionTokens) }
     public var estimatedCostRMB: Double { estimatedCostUSD * 7.25 }
 }
 
@@ -209,6 +210,8 @@ public final class DeepSeekService {
     private let db: MimiDatabase
     private let keychain: KeychainStoring
     private let transport: DeepSeekHTTPTransport
+    private let budgetLock = NSLock()
+    private var inFlightCalls: Int = 0
 
     public init(
         db: MimiDatabase,
@@ -274,6 +277,12 @@ public final class DeepSeekService {
     }
 
     public func loadTodayUsage() -> DeepSeekDailyUsage {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        return loadTodayUsageLocked()
+    }
+
+    private func loadTodayUsageLocked() -> DeepSeekDailyUsage {
         let today = todayDateString()
         let key = "\(Self.usageKVPrefix)\(today)"
         if let json = try? db.getKV(key),
@@ -281,15 +290,37 @@ public final class DeepSeekService {
            let usage = try? JSONDecoder().decode(DeepSeekDailyUsage.self, from: data) {
             return usage
         }
-        return DeepSeekDailyUsage(date: today, calls: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, estimatedCostUSD: 0)
+        return DeepSeekDailyUsage(date: today, calls: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, apiTotalTokens: 0, estimatedCostUSD: 0)
     }
 
-    private func recordUsage(model: String, promptTokens: Int, completionTokens: Int, cacheHitTokens: Int) {
-        var u = loadTodayUsage()
+    private func tryReserveCallSlot(cfg: DeepSeekBudgetConfig) throws {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        let usage = loadTodayUsageLocked()
+        if usage.calls + inFlightCalls >= cfg.dailyCallLimit {
+            throw DeepSeekError.dailyCallLimitReached(cfg.dailyCallLimit)
+        }
+        if usage.totalTokens >= cfg.dailyTokenLimit {
+            throw DeepSeekError.dailyTokenLimitReached(cfg.dailyTokenLimit)
+        }
+        inFlightCalls += 1
+    }
+
+    private func releaseCallSlot() {
+        budgetLock.lock()
+        inFlightCalls = max(0, inFlightCalls - 1)
+        budgetLock.unlock()
+    }
+
+    private func recordUsage(model: String, promptTokens: Int, completionTokens: Int, cacheHitTokens: Int, totalTokens: Int) {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        var u = loadTodayUsageLocked()
         u.calls += 1
         u.promptTokens += promptTokens
         u.completionTokens += completionTokens
         u.cacheHitTokens += cacheHitTokens
+        u.apiTotalTokens = (u.apiTotalTokens ?? (u.promptTokens - promptTokens + u.completionTokens - completionTokens)) + totalTokens
         u.estimatedCostUSD += Self.estimateCostUSD(model: model, promptTokens: promptTokens, completionTokens: completionTokens, cacheHitTokens: cacheHitTokens)
         if let data = try? JSONEncoder().encode(u), let str = String(data: data, encoding: .utf8) {
             try? db.setKV("\(Self.usageKVPrefix)\(u.date)", value: str)
@@ -339,13 +370,15 @@ public final class DeepSeekService {
         }
         let cfg = loadConfig()
         do {
+            try tryReserveCallSlot(cfg: cfg)
+            defer { releaseCallSlot() }
             let (content, usage) = try await callChatCompletions(
                 apiKey: apiKey,
                 model: cfg.model,
                 systemPrompt: "你是测试助手，请返回 JSON 对象 {\"ok\": true}。",
                 userPrompt: "请输出 JSON：{\"ok\": true}"
             )
-            recordUsage(model: cfg.model, promptTokens: usage.prompt, completionTokens: usage.completion, cacheHitTokens: usage.cacheHit)
+            recordUsage(model: cfg.model, promptTokens: usage.prompt, completionTokens: usage.completion, cacheHitTokens: usage.cacheHit, totalTokens: usage.total)
             return (true, "连接成功（模型 \(cfg.model) · 响应 \(content.count) 字符）")
         } catch {
             return (false, error.localizedDescription)
@@ -368,13 +401,12 @@ public final class DeepSeekService {
             return localFallback(item, tradeDate: tradeDate, error: DeepSeekError.missingAPIKey.localizedDescription)
         }
 
-        let usage = loadTodayUsage()
-        if usage.calls >= cfg.dailyCallLimit {
-            return localFallback(item, tradeDate: tradeDate, error: DeepSeekError.dailyCallLimitReached(cfg.dailyCallLimit).localizedDescription)
+        do {
+            try tryReserveCallSlot(cfg: cfg)
+        } catch {
+            return localFallback(item, tradeDate: tradeDate, error: error.localizedDescription)
         }
-        if usage.totalTokens >= cfg.dailyTokenLimit {
-            return localFallback(item, tradeDate: tradeDate, error: DeepSeekError.dailyTokenLimitReached(cfg.dailyTokenLimit).localizedDescription)
-        }
+        defer { releaseCallSlot() }
 
         let sysPrompt = """
         你是 A 股短线量化交易复核顾问。只基于提供的真实量化事实进行分析，严禁编造新闻、财报或盘口数据，不得修改量化评分、止损价和仓位。
@@ -404,7 +436,7 @@ public final class DeepSeekService {
             let (content, tok) = try await callChatCompletions(
                 apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt
             )
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit)
+            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
             let parsed = try parseStockJSON(content)
             let result = DeepSeekStockAnalysis(
                 code: item.code, name: item.name, tradeDate: tradeDate,
@@ -442,13 +474,12 @@ public final class DeepSeekService {
         guard let apiKey = loadAPIKey() else {
             return (false, DeepSeekError.missingAPIKey.localizedDescription, "本地规则引擎")
         }
-        let usage = loadTodayUsage()
-        if usage.calls >= cfg.dailyCallLimit {
-            return (false, DeepSeekError.dailyCallLimitReached(cfg.dailyCallLimit).localizedDescription, "本地规则引擎")
+        do {
+            try tryReserveCallSlot(cfg: cfg)
+        } catch {
+            return (false, error.localizedDescription, "本地规则引擎")
         }
-        if usage.totalTokens >= cfg.dailyTokenLimit {
-            return (false, DeepSeekError.dailyTokenLimitReached(cfg.dailyTokenLimit).localizedDescription, "本地规则引擎")
-        }
+        defer { releaseCallSlot() }
 
         let sysPrompt = """
         你是 A 股持仓风控顾问。请根据提供的持仓与止损止盈参数，输出 JSON 格式的操作建议：
@@ -458,7 +489,7 @@ public final class DeepSeekService {
 
         do {
             let (content, tok) = try await callChatCompletions(apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt)
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit)
+            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
             if let data = content.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let action = obj["action"] as? String ?? diag.actionLabel
@@ -480,15 +511,17 @@ public final class DeepSeekService {
         guard let apiKey = loadAPIKey() else {
             return (false, DeepSeekError.missingAPIKey.localizedDescription)
         }
-        let usage = loadTodayUsage()
-        if usage.calls >= cfg.dailyCallLimit {
-            return (false, DeepSeekError.dailyCallLimitReached(cfg.dailyCallLimit).localizedDescription)
+        do {
+            try tryReserveCallSlot(cfg: cfg)
+        } catch {
+            return (false, error.localizedDescription)
         }
+        defer { releaseCallSlot() }
         let sysPrompt = "你是 A 股短线交易复盘教练。请对今日量化复盘摘要进行点评，输出 JSON：{\"highlight\": \"今日亮点\", \"mistake_or_risk\": \"纪律风险\", \"tomorrow_plan\": \"明日应对策略\"}。"
         let snippet = String(markdown.prefix(1500))
         do {
             let (content, tok) = try await callChatCompletions(apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: "请复盘以下内容并输出 JSON：\n\(snippet)")
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit)
+            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
             if let data = content.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let h = obj["highlight"] as? String ?? ""
@@ -508,7 +541,7 @@ public final class DeepSeekService {
         model: String,
         systemPrompt: String,
         userPrompt: String
-    ) async throws -> (content: String, tokens: (prompt: Int, completion: Int, cacheHit: Int)) {
+    ) async throws -> (content: String, tokens: (prompt: Int, completion: Int, cacheHit: Int, total: Int)) {
         guard let url = URL(string: Self.officialEndpoint) else {
             throw DeepSeekError.invalidURL
         }
@@ -558,7 +591,8 @@ public final class DeepSeekService {
         let pt = u?["prompt_tokens"] as? Int ?? 0
         let ct = u?["completion_tokens"] as? Int ?? 0
         let cht = u?["prompt_cache_hit_tokens"] as? Int ?? 0
-        return (trimmed, (pt, ct, cht))
+        let tt = u?["total_tokens"] as? Int ?? (pt + ct)
+        return (trimmed, (pt, ct, cht, tt))
     }
 
     private func parseStockJSON(_ content: String) throws -> (decision: String, alignment: String, reasons: [String], mainRisk: String, waitCondition: String, summary: String) {
