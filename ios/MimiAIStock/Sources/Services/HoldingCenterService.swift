@@ -103,12 +103,19 @@ public struct UnifiedHoldingItem: Identifiable, Equatable {
     public let isSuspended: Bool
 }
 
+public struct ProfitContributor: Identifiable, Equatable {
+    public var id: String { code }
+    public let code: String
+    public let name: String
+    public let pnl: Double
+}
+
 public struct HoldingTradeReviewSummary: Equatable {
     public let realizedPnl: Double
     public let unrealizedPnl: Double
     public let winCount: Int
     public let lossCount: Int
-    public let topContributors: [(code: String, name: String, pnl: Double)]
+    public let topContributors: [ProfitContributor]
     public let horizon1dAvgPct: Double
     public let horizon3dAvgPct: Double
     public let horizon5dAvgPct: Double
@@ -419,7 +426,7 @@ public final class HoldingCenterService {
             let cur = contribMap[it.code] ?? (it.name, 0.0)
             contribMap[it.code] = (it.name, cur.pnl + it.floatingPnl)
         }
-        let top = contribMap.map { (code: $0.key, name: $0.value.name, pnl: MarketRules.roundPrice($0.value.pnl)) }
+        let top = contribMap.map { ProfitContributor(code: $0.key, name: $0.value.name, pnl: MarketRules.roundPrice($0.value.pnl)) }
             .sorted { $0.pnl > $1.pnl }
 
         let r1 = signals.compactMap(\.ret1d)
