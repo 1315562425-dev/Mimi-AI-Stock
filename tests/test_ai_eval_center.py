@@ -87,3 +87,45 @@ def test_evaluator_ai_vs_quant_fairness_missing_and_limits():
     details = ev["details"]
     row_c = details[details["code"] == "000003"].iloc[0]
     assert row_c["ai_decision_disp"] == "无AI历史数据"
+
+
+def test_daily_picks_strict_llm_cache_and_offline_guard():
+    db = Database(":memory:")
+    pick = {
+        "trade_date": "2026-12-11", "code": "600933", "name": "爱柯迪",
+        "score": 82.5, "price": 16.43, "pct_chg": 6.0,
+        "sector": "汽车", "entry_low": 16.27, "entry_high": 16.76, "stop_loss": 15.28, "tp1": 18.73,
+    }
+
+    # 1. Ollama 离线时 strict_llm=True 必须显示「AI暂不可用」，不冒充大模型，不写入假记录
+    ai_off = AIAnalyzer(db, client=LLMClient({"provider": "dual", "ollama_url": "http://127.0.0.1:19999", "ollama_model": "qwen3:8b", "timeout": 1}))
+    res_off = ai_off.compare_quant_and_ai([pick], data_source="sina", data_time="2026-12-11", strict_llm=True)
+    assert len(res_off) == 1
+    assert not res_off[0]["ai_available"]
+    assert res_off[0]["ai_decision"] == "AI暂不可用"
+    assert res_off[0]["quant_score"] == 82.5 and res_off[0]["stop_loss"] == 15.28
+    assert db.query("SELECT * FROM ai_signal_eval") == []
+
+    # 2. Ollama 在线时真实调用并落库 ai_signal_eval；二次调用命中缓存且不重复调用/落库
+    ai_on = AIAnalyzer(db, client=LLMClient({"provider": "dual", "ollama_url": "http://127.0.0.1:11434", "ollama_model": "qwen3:8b"}))
+    payload = json.dumps({
+        "decision": "观望", "risk_level": "中", "major_risk": False, "major_risk_note": "短线涨幅偏大注意回踩",
+        "market_env": "震荡", "sector_continuity": "一般", "volume_price_trend": "放量上涨",
+        "bull_and_risks": "量价配合但短期偏离均线", "no_chase_condition": "高开超16.76不追", "keep_watching": "谨慎观察",
+        "evidence_and_time": "2026-12-11",
+    }, ensure_ascii=False)
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"message": {"content": payload}, "prompt_eval_count": 60, "eval_count": 50}
+
+    with patch("ai.llm_client.requests.post", return_value=mock_resp) as m_post:
+        r1 = ai_on.compare_quant_and_ai([pick], data_source="sina", data_time="2026-12-11", strict_llm=True)
+        assert r1[0]["ai_available"] and r1[0]["model_name"] == "ollama:qwen3:8b" and not r1[0]["cached"]
+        assert m_post.call_count == 1
+
+        # 再次调用应直接命中 ai_signal_eval 缓存，不再调用 Ollama
+        r2 = ai_on.compare_quant_and_ai([pick], data_source="sina", data_time="2026-12-11", strict_llm=True)
+        assert r2[0]["ai_available"] and r2[0]["cached"]
+        assert m_post.call_count == 1
+
+    assert len(db.query("SELECT * FROM ai_signal_eval WHERE trade_date='2026-12-11' AND code='600933'")) == 1

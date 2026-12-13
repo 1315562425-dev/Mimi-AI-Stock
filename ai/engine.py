@@ -350,27 +350,30 @@ class AIAnalyzer:
         data_source: str = "unknown",
         data_time: str = "",
         max_n: int = 5,
+        strict_llm: bool = False,
     ) -> list[dict]:
-        """对每日 3~5 只候选股生成独立 AI 对照意见（不修改任何量化评分、止损、仓位或交易规则）。"""
+        """对每日 3~5 只候选股生成独立 AI 对照意见（不修改任何量化评分、止损、仓位或交易规则）。
+        strict_llm=True 时（用于每日精选卡片）：优先复用 ai_signal_eval/kv 缓存；若大模型不可用则明确标记「AI暂不可用」，绝不用规则文字冒充大模型。
+        """
         results: list[dict] = []
         for row in (candidates or [])[:max_n]:
             code = str(row.get("code", "")).zfill(6)
             name = str(row.get("name", code))
             td = str(row.get("trade_date", data_time or now_str()[:10]))
             score = float(row.get("score") or 0.0)
-            sig = int(row.get("signal") or 0)
-            close = float(row.get("close") or 0.0)
+            sig = int(row.get("signal") if row.get("signal") is not None else 1)
+            close = float(row.get("close") or row.get("price") or 0.0)
             pct_chg = float(row.get("pct_chg") or 0.0)
             sector = str(row.get("sector") or "未知")
             sec_rank = row.get("sector_rank")
             vol_ratio = row.get("vol_ratio")
             rsi14 = row.get("rsi14")
-            reasons = str(row.get("reasons") or "")
+            reasons = str(row.get("reasons") or row.get("explain_line") or "")
             risk_hint = str(row.get("risk_hint") or "")
             entry_low = row.get("entry_low")
             entry_high = row.get("entry_high")
             stop_loss = row.get("stop_loss")
-            take_profit = row.get("take_profit")
+            take_profit = row.get("take_profit") or row.get("tp1")
 
             facts = {
                 "代码": code, "名称": name, "日期": td,
@@ -385,9 +388,50 @@ class AIAnalyzer:
                 "数据来源": data_source, "数据时间": data_time or td,
             }
             input_summary = f"{code} {name} 收盘{close}({pct_chg:+.2f}%) 评分{score} 行业{sector} 量比{vol_ratio}"
+            quant_bull = (sig == 1 and score >= 60.0)
+
+            # 1. strict_llm 模式优先检查 ai_signal_eval 已有同日同股真实 LLM 记录
+            if strict_llm:
+                existing_eval = self.db.query_one(
+                    "SELECT * FROM ai_signal_eval WHERE trade_date=? AND code=?", (td, code)
+                )
+                if existing_eval and str(existing_eval.get("ai_model", "")).startswith(("ollama:", "deepseek:")):
+                    dec = str(existing_eval["ai_decision"])
+                    results.append({
+                        "code": code, "name": name, "trade_date": td,
+                        "quant_score": score, "quant_signal": sig,
+                        "quant_opinion": "买入参考" if quant_bull else "观望/不达标",
+                        "close": close, "pct_chg": pct_chg,
+                        "entry_zone": f"{entry_low} ~ {entry_high}",
+                        "stop_loss": stop_loss, "take_profit": take_profit,
+                        "ai_available": True,
+                        "ai_decision": dec,
+                        "ai_risk_level": "高" if existing_eval.get("ai_major_risk") else "中",
+                        "major_risk": bool(existing_eval.get("ai_major_risk")),
+                        "major_risk_note": "已命中当日历史AI评估记录" if not existing_eval.get("ai_major_risk") else "存在重大风险警示，请谨慎控制仓位",
+                        "keep_watching": "继续观察" if dec == "买入" else "谨慎观察",
+                        "alignment": str(existing_eval.get("ai_alignment") or self._alignment_label(sig, score, dec)),
+                        "ai_detail": {
+                            "market_env": f"大盘环境【{market_regime}】",
+                            "sector_continuity": f"行业【{sector}】",
+                            "volume_price_trend": reasons or "见量化拆解",
+                            "bull_and_risks": risk_hint or "见风险分析",
+                            "no_chase_condition": f"高于 {entry_high} 不追高",
+                            "keep_watching": "继续观察" if dec == "买入" else "谨慎观察",
+                            "evidence_and_time": f"复用 {existing_eval.get('created_at', td)} 缓存记录",
+                        },
+                        "model_name": str(existing_eval["ai_model"]),
+                        "elapsed_ms": 0,
+                        "generated_at": str(existing_eval.get("created_at") or td),
+                        "data_source": str(existing_eval.get("data_source") or data_source),
+                        "data_time": str(existing_eval.get("data_time") or td),
+                        "input_summary": input_summary,
+                        "cached": True,
+                        "facts": facts,
+                    })
+                    continue
 
             # 规则引擎保底模板
-            quant_bull = (sig == 1 and score >= 60.0)
             rule_dec = "买入" if (quant_bull and market_regime != "偏弱" and (rsi14 is None or float(rsi14) <= 78)) else ("观望" if score >= 50 else "回避")
             has_major_risk = bool((rsi14 is not None and float(rsi14) > 80) or pct_chg > 8.5 or (market_regime == "偏弱" and score < 75))
             rule_major_note = "存在超买/高位追涨或弱市分歧风险，谨防回撤" if has_major_risk else "未发现重大一票否决风险，仍需严格执行止损"
@@ -408,6 +452,7 @@ class AIAnalyzer:
             used_provider = "rule"
             cached = False
             elapsed_ms = 0
+            ai_available = False
             ai_data = rule_data
             if self.client.is_llm_configured():
                 routed = self.router.route(
@@ -425,6 +470,34 @@ class AIAnalyzer:
                     ai_data = routed["data"]
                     used_provider = routed["provider"]
                     cached = bool(routed.get("cached", False))
+                    ai_available = True
+
+            if strict_llm and not ai_available:
+                results.append({
+                    "code": code, "name": name, "trade_date": td,
+                    "quant_score": score, "quant_signal": sig,
+                    "quant_opinion": "买入参考" if quant_bull else "观望/不达标",
+                    "close": close, "pct_chg": pct_chg,
+                    "entry_zone": f"{entry_low} ~ {entry_high}",
+                    "stop_loss": stop_loss, "take_profit": take_profit,
+                    "ai_available": False,
+                    "ai_decision": "AI暂不可用",
+                    "ai_risk_level": "--",
+                    "major_risk": False,
+                    "major_risk_note": "Ollama 未启动或请求失败，已保留原量化推荐（不使用规则文字冒充大模型）",
+                    "keep_watching": "以量化信号为准",
+                    "alignment": "AI暂不可用",
+                    "ai_detail": None,
+                    "model_name": "AI暂不可用",
+                    "elapsed_ms": elapsed_ms,
+                    "generated_at": now_str(),
+                    "data_source": data_source,
+                    "data_time": data_time or td,
+                    "input_summary": input_summary,
+                    "cached": False,
+                    "facts": facts,
+                })
+                continue
 
             alignment = self._alignment_label(sig, score, ai_data["decision"])
             gen_ts = now_str()
@@ -447,7 +520,6 @@ class AIAnalyzer:
                 "code": code,
                 "name": name,
                 "trade_date": td,
-                # 量化栏（完全保留原值）
                 "quant_score": score,
                 "quant_signal": sig,
                 "quant_opinion": "买入参考" if quant_bull else "观望/不达标",
@@ -456,7 +528,7 @@ class AIAnalyzer:
                 "entry_zone": f"{entry_low} ~ {entry_high}",
                 "stop_loss": stop_loss,
                 "take_profit": take_profit,
-                # AI 独立意见栏
+                "ai_available": ai_available,
                 "ai_decision": ai_data["decision"],
                 "ai_risk_level": ai_data["risk_level"],
                 "major_risk": bool(ai_data["major_risk"]),
@@ -464,7 +536,6 @@ class AIAnalyzer:
                 "keep_watching": ai_data["keep_watching"],
                 "alignment": alignment,
                 "ai_detail": ai_data,
-                # 审计与元数据
                 "model_name": used_provider,
                 "elapsed_ms": elapsed_ms,
                 "generated_at": gen_ts,

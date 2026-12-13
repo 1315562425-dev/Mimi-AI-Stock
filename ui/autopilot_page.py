@@ -197,6 +197,20 @@ class StockRecommendationPage(QWidget):
                             ),
                         )
 
+            # 为每日精选 3~5 只股票获取或调用真实大模型（优先复用缓存，Ollama 离线显示 AI暂不可用）
+            if final and self.advisor and self.advisor.ai:
+                cmp_list = self.advisor.ai.compare_quant_and_ai(
+                    final,
+                    market_regime=mkt.get("advice", "震荡"),
+                    data_source=mkt.get("source", ""),
+                    data_time=mkt.get("data_time", ""),
+                    max_n=5,
+                    strict_llm=True,
+                )
+                cmp_map = {c["code"]: c for c in cmp_list}
+                for p in final:
+                    p["ai_compare"] = cmp_map.get(p["code"])
+
             hist_df = self.advisor.db.query_df(
                 "SELECT trade_date, rank, code, name, score, strategy_ver, ret_1d, ret_3d, ret_5d, track_status "
                 "FROM signal_history ORDER BY trade_date DESC, rank LIMIT 60"
@@ -312,15 +326,57 @@ class StockRecommendationPage(QWidget):
             why.setVisible(False)  # 默认只展示核心信息，可展开
             cl.addWidget(why)
 
+            # 独立「大模型分析」区域（不修改量化评分/止损/仓位，默认折叠保持卡片简洁）
+            ai_cmp = p.get("ai_compare") or {}
+            ai_avail = bool(ai_cmp.get("ai_available", False))
+            if ai_avail:
+                ai_dec = ai_cmp.get("ai_decision", "--")
+                ai_align = ai_cmp.get("alignment", "--")
+                ai_col = COLOR_UP if ai_dec == "买入" else ("#f85149" if ai_cmp.get("major_risk") else COLOR_WARN)
+                warn_tag = " · ⚠️风险" if ai_cmp.get("major_risk") else ""
+                ai_badge_txt = f"大模型：{ai_dec} | {ai_align}{warn_tag}"
+                d = ai_cmp.get("ai_detail") or {}
+                cache_tag = "缓存" if ai_cmp.get("cached") else "新分析"
+                div_note = f"\n分歧原因：{d.get('bull_and_risks', '')}" if "分歧" in ai_align else ""
+                caution_note = "\n⚠️ AI意见偏谨慎，请勿盲目追高。" if ai_dec in ("观望", "回避") else ""
+                ai_body_txt = (
+                    f"量化：{p['score']:.1f}分({p['conclusion'][:16]})\n"
+                    f"AI判断：{ai_dec} | 一致性：{ai_align}{div_note}{caution_note}\n"
+                    f"主要风险：{ai_cmp.get('major_risk_note', '')}\n"
+                    f"模型：{ai_cmp.get('model_name')} | 时间：{ai_cmp.get('generated_at')} | 耗时：{ai_cmp.get('elapsed_ms', 0)}ms | {cache_tag}"
+                )
+            else:
+                ai_col = "#8b949e"
+                ai_badge_txt = "大模型：AI暂不可用（保留量化推荐）"
+                ai_body_txt = ai_cmp.get("major_risk_note") or "Ollama 未启动或调用失败，已保留原量化推荐。"
+
+            lbl_ai_hdr = QLabel(ai_badge_txt)
+            lbl_ai_hdr.setStyleSheet(f"color:{ai_col}; font-size:12px; font-weight:bold; padding-top:2px;")
+            lbl_ai_hdr.setWordWrap(True)
+            cl.addWidget(lbl_ai_hdr)
+
+            lbl_ai_body = QLabel(ai_body_txt)
+            lbl_ai_body.setObjectName("Muted")
+            lbl_ai_body.setWordWrap(True)
+            lbl_ai_body.setStyleSheet("font-size:11px; color:#c9d1d9; background-color:#0d1117; padding:6px; border-radius:4px;")
+            lbl_ai_body.setVisible(False)
+            cl.addWidget(lbl_ai_body)
+
             btn_row = QHBoxLayout()
             btn_exp = QPushButton("展开详情")
             btn_exp.clicked.connect(lambda _=False, w=why, b=btn_exp: (
                 w.setVisible(not w.isVisible()),
                 b.setText("收起详情" if w.isVisible() else "展开详情"),
             ))
+            btn_ai_exp = QPushButton("展开AI分析")
+            btn_ai_exp.clicked.connect(lambda _=False, w=lbl_ai_body, b=btn_ai_exp: (
+                w.setVisible(not w.isVisible()),
+                b.setText("收起AI分析" if w.isVisible() else "展开AI分析"),
+            ))
             btn_det = QPushButton("7维度拆解")
             btn_det.clicked.connect(lambda _=False, i=idx: self._select_pick(i))
             btn_row.addWidget(btn_exp)
+            btn_row.addWidget(btn_ai_exp)
             btn_row.addWidget(btn_det)
             cl.addLayout(btn_row)
             self.cards_layout.addWidget(card)
