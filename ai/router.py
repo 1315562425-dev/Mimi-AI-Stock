@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from datetime import datetime, timezone
 
 from ai.llm_client import LLMClient
@@ -217,7 +218,7 @@ class AIModelRouter:
     ) -> dict:
         """执行路由：缓存 -> (DeepSeek 若适用) -> Ollama -> 降级规则。"""
         if self.client.provider == "rule":
-            return {"ok": False, "provider": "rule", "data": None, "cached": False, "reason": "当前设置为纯规则模式"}
+            return {"ok": False, "provider": "rule", "data": None, "cached": False, "elapsed_ms": 0, "reason": "当前设置为纯规则模式"}
 
         cache_key = self.make_cache_key(task_type, subject_id, facts)
         if use_cache:
@@ -226,12 +227,14 @@ class AIModelRouter:
                 try:
                     cached_obj = json.loads(cached_raw)
                     cached_obj["cached"] = True
+                    cached_obj["elapsed_ms"] = 0
                     return cached_obj
                 except Exception:
                     pass
 
         user_prompt = json.dumps(facts, ensure_ascii=False, indent=2)
         errors: list[str] = []
+        t0 = time.perf_counter()
 
         # 1. 若任务属于 DeepSeek 专项或人工触发 DeepSeek，尝试 DeepSeek
         if task_type in DEEPSEEK_DEMAND_TASKS or (is_manual and bool(self.cfg.get("deepseek_enabled", False))):
@@ -249,7 +252,8 @@ class AIModelRouter:
                     self._record_deepseek_usage(usage, is_manual=is_manual, model=ds_model)
                     valid, parsed, err = validate_structured_json(text, schema)
                     if valid:
-                        res = {"ok": True, "provider": used, "data": parsed, "cached": False, "reason": ""}
+                        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                        res = {"ok": True, "provider": used, "data": parsed, "cached": False, "elapsed_ms": elapsed_ms, "reason": ""}
                         self.db.set_kv(cache_key, json.dumps(res, ensure_ascii=False))
                         return res
                     errors.append(f"DeepSeek Schema校验失败({err})")
@@ -270,11 +274,13 @@ class AIModelRouter:
             if ok:
                 valid, parsed, err = validate_structured_json(text, schema)
                 if valid:
-                    res = {"ok": True, "provider": used, "data": parsed, "cached": False, "reason": " | ".join(errors)}
+                    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                    res = {"ok": True, "provider": used, "data": parsed, "cached": False, "elapsed_ms": elapsed_ms, "reason": " | ".join(errors)}
                     self.db.set_kv(cache_key, json.dumps(res, ensure_ascii=False))
                     return res
                 errors.append(f"Ollama Schema校验失败({err})")
             else:
                 errors.append(text)
 
-        return {"ok": False, "provider": "rule", "data": None, "cached": False, "reason": " | ".join(errors)}
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": False, "provider": "rule", "data": None, "cached": False, "elapsed_ms": elapsed_ms, "reason": " | ".join(errors)}

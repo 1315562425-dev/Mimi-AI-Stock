@@ -280,6 +280,8 @@ class StrategyEvalPage(QWidget):
         lay.addLayout(cards)
 
         tabs = QTabWidget()
+        self.tab_eval = tabs
+        tabs.addTab(self._build_ai_eval_tab(), "AI实战评估中心")
         self.tbl_bucket = QTableWidget()
         self.tbl_sector = QTableWidget()
         self.txt_opt = QPlainTextEdit()
@@ -291,6 +293,29 @@ class StrategyEvalPage(QWidget):
         tabs.addTab(self.tbl_ver, "策略版本记录")
         lay.addWidget(tabs, 1)
         self.refresh_eval()
+
+    def _build_ai_eval_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 8)
+        v.setSpacing(8)
+
+        row = QHBoxLayout()
+        self.c_ai_quant = StatCard("纯量化组")
+        self.c_ai_assist = StatCard("AI辅助组(无重大风险)")
+        self.c_ai_div = StatCard("AI与量化分歧组")
+        self.c_ai_agree = StatCard("AI与量化一致率")
+        for c in (self.c_ai_quant, self.c_ai_assist, self.c_ai_div, self.c_ai_agree):
+            row.addWidget(c)
+        v.addLayout(row)
+
+        self.lbl_ai_eval_warn = QLabel("说明：两组采用完全相同的交易成本(0.25%)、日期与成交约束；样本 < 20 笔时仅供参考；无AI历史记录不事后补造。")
+        self.lbl_ai_eval_warn.setObjectName("Muted")
+        v.addWidget(self.lbl_ai_eval_warn)
+
+        self.tbl_ai_eval = QTableWidget()
+        v.addWidget(self.tbl_ai_eval, 1)
+        return w
 
     def refresh_eval(self) -> None:
         days_map = {0: 30, 1: 7, 2: 90, 3: None}
@@ -327,6 +352,41 @@ class StrategyEvalPage(QWidget):
         self.txt_opt.setPlainText(self.optimizer.generate_suggestions(days=days))
         fill_table(self.tbl_ver, self.optimizer.list_versions(),
                    [("id", "ID"), ("version", "版本"), ("created_at", "时间"), ("reason", "调整原因"), ("note", "备注")])
+
+        # 刷新 AI 实战评估中心
+        aev = self.evaluator.evaluate_ai_vs_quant(days=days)
+        qa, aa, ad = aev["quant_all"], aev["ai_assisted"], aev["ai_divergent"]
+
+        def _fmt_g(g: dict) -> tuple[str, str]:
+            warn = f" · {g['sample_warning']}" if g.get("sample_warning") else ""
+            top = f"胜率 {g['win_rate']:.1f}% | 净均 {g['avg_net_ret']:+.2f}%"
+            sub = (
+                f"样本 {g['count']} | 盈亏比 {g['profit_factor']:.2f} | 回撤 {g['max_dd']:.1f}% | "
+                f"T1/3/5: {g['avg_ret_1d']:+.1f}/{g['avg_ret_3d']:+.1f}/{g['avg_ret_5d']:+.1f}%{warn}"
+            )
+            return top, sub
+
+        qt, qs = _fmt_g(qa)
+        at, asub = _fmt_g(aa)
+        dt, ds = _fmt_g(ad)
+        self.c_ai_quant.set_data(qt, qs, _c(qa["avg_net_ret"]))
+        self.c_ai_assist.set_data(at, asub, _c(aa["avg_net_ret"]))
+        self.c_ai_div.set_data(dt, ds, _c(ad["avg_net_ret"]))
+        self.c_ai_agree.set_data(
+            f"{aev['ai_agreement_rate']:.1f}%",
+            f"有AI记录可买样本 {aev['ai_recorded_count']} 笔",
+            "#58a6ff",
+        )
+
+        fill_table(
+            self.tbl_ai_eval, aev["details"],
+            [("trade_date", "日期"), ("code", "代码"), ("name", "名称"), ("score", "量化分"),
+             ("price", "推荐价"), ("ai_decision_disp", "AI意见"), ("ai_model_disp", "模型"),
+             ("ai_alignment_disp", "一致性"), ("ret_1d", "T+1%"), ("ret_3d", "T+3%"), ("ret_5d", "T+5%"),
+             ("max_gain_5d", "最大有利%"), ("max_dd_5d", "最大不利%"), ("net_ret", "扣费模拟%"),
+             ("track_status", "追踪状态")],
+            color_cols={"ret_1d", "ret_3d", "ret_5d", "max_gain_5d", "max_dd_5d", "net_ret"},
+        )
 
 
 class LHBPage(QWidget):

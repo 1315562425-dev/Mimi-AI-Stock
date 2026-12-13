@@ -407,6 +407,7 @@ class AIAnalyzer:
 
             used_provider = "rule"
             cached = False
+            elapsed_ms = 0
             ai_data = rule_data
             if self.client.is_llm_configured():
                 routed = self.router.route(
@@ -419,12 +420,29 @@ class AIAnalyzer:
                     facts=facts,
                     schema=CANDIDATE_COMPARE_SCHEMA,
                 )
+                elapsed_ms = int(routed.get("elapsed_ms") or 0)
                 if routed.get("ok") and routed.get("data"):
                     ai_data = routed["data"]
                     used_provider = routed["provider"]
                     cached = bool(routed.get("cached", False))
 
             alignment = self._alignment_label(sig, score, ai_data["decision"])
+            gen_ts = now_str()
+            try:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO ai_signal_eval("
+                    "trade_date,code,name,quant_score,quant_signal,rec_price,data_source,data_time,"
+                    "ai_decision,ai_model,ai_alignment,ai_major_risk,ai_elapsed_ms,ai_cached,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        td, code, name, score, sig, close, data_source, data_time or td,
+                        ai_data["decision"], used_provider, alignment,
+                        1 if ai_data["major_risk"] else 0, elapsed_ms, 1 if cached else 0, gen_ts,
+                    ),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
             results.append({
                 "code": code,
                 "name": name,
@@ -448,7 +466,8 @@ class AIAnalyzer:
                 "ai_detail": ai_data,
                 # 审计与元数据
                 "model_name": used_provider,
-                "generated_at": now_str(),
+                "elapsed_ms": elapsed_ms,
+                "generated_at": gen_ts,
                 "data_source": data_source,
                 "data_time": data_time or td,
                 "input_summary": input_summary,

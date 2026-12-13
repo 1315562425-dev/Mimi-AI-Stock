@@ -225,3 +225,134 @@ class StrategyEvaluator:
             "tracked": len(rets),
             "avg_ret_t1": round(float(rets.mean()), 2) if not rets.empty else 0.0,
         }
+
+    # ------------------------------------------------------------------ AI 实战评估中心（三组公平对照）
+    @staticmethod
+    def _net_sim_return(row: pd.Series, cost_pct: float = 0.25) -> float | None:
+        base = float(row.get("price") or 0)
+        if base <= 0:
+            return None
+        if row.get("hit_sl") == 1 and row.get("stop_loss"):
+            gross = (float(row["stop_loss"]) / base - 1.0) * 100.0
+        elif row.get("hit_tp") == 1 and row.get("take_profit"):
+            gross = (float(row["take_profit"]) / base - 1.0) * 100.0
+        else:
+            r = row.get("ret_5d")
+            if pd.isna(r):
+                r = row.get("ret_3d")
+            if pd.isna(r):
+                r = row.get("ret_1d")
+            if pd.isna(r):
+                return None
+            gross = float(r)
+        return round(gross - cost_pct, 2)
+
+    @classmethod
+    def _calc_group_metrics(cls, sub: pd.DataFrame) -> dict:
+        if sub.empty:
+            return {
+                "count": 0, "win_rate": 0.0, "avg_net_ret": 0.0, "profit_factor": 0.0,
+                "max_dd": 0.0, "avg_ret_1d": 0.0, "avg_ret_3d": 0.0, "avg_ret_5d": 0.0,
+                "sample_warning": "样本不足，仅供参考",
+            }
+        rets = sub["net_ret"].dropna()
+        n = len(rets)
+        if n == 0:
+            return {
+                "count": 0, "win_rate": 0.0, "avg_net_ret": 0.0, "profit_factor": 0.0,
+                "max_dd": 0.0, "avg_ret_1d": 0.0, "avg_ret_3d": 0.0, "avg_ret_5d": 0.0,
+                "sample_warning": "样本不足，仅供参考",
+            }
+        wins = rets[rets > 0]
+        losses = rets[rets <= 0]
+        sum_win = float(wins.sum()) if not wins.empty else 0.0
+        sum_loss = abs(float(losses.sum())) if not losses.empty else 0.0
+        pf = round(sum_win / sum_loss, 2) if sum_loss > 0 else (99.0 if sum_win > 0 else 0.0)
+        max_dd = round(float(sub["max_dd_5d"].dropna().min()), 2) if sub["max_dd_5d"].notna().any() else 0.0
+
+        def _mean_col(col: str) -> float:
+            s = sub[col].dropna() if col in sub.columns else pd.Series(dtype=float)
+            return round(float(s.mean()), 2) if not s.empty else 0.0
+
+        return {
+            "count": n,
+            "win_rate": round(len(wins) / n * 100.0, 2),
+            "avg_net_ret": round(float(rets.mean()), 2),
+            "profit_factor": pf,
+            "max_dd": max_dd,
+            "avg_ret_1d": _mean_col("ret_1d"),
+            "avg_ret_3d": _mean_col("ret_3d"),
+            "avg_ret_5d": _mean_col("ret_5d"),
+            "sample_warning": "样本不足，仅供参考" if n < 20 else "",
+        }
+
+    def evaluate_ai_vs_quant(self, days: int | None = None, cost_pct: float = 0.25) -> dict:
+        """复用 signal_history 与 ai_signal_eval 左连接，公平对比纯量化组 / AI辅助组 / AI分歧组。"""
+        cutoff = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime("%Y-%m-%d") if days else ""
+        sql = (
+            "SELECT s.*, "
+            "e.ai_decision, e.ai_model, e.ai_alignment, e.ai_major_risk, e.ai_elapsed_ms, e.ai_cached "
+            "FROM signal_history s "
+            "LEFT JOIN ai_signal_eval e ON s.trade_date = e.trade_date AND s.code = e.code "
+        )
+        params: tuple = ()
+        if cutoff:
+            sql += "WHERE s.trade_date >= ? "
+            params = (cutoff,)
+        sql += "ORDER BY s.trade_date DESC, s.rank ASC"
+
+        df = self.db.query_df(sql, params=params)
+        if df.empty:
+            empty_g = self._calc_group_metrics(pd.DataFrame())
+            return {
+                "days": days or "all",
+                "quant_all": empty_g,
+                "ai_assisted": empty_g,
+                "ai_divergent": empty_g,
+                "ai_recorded_count": 0,
+                "ai_agreement_rate": 0.0,
+                "details": pd.DataFrame(),
+            }
+
+        df["ai_status"] = df["ai_decision"].apply(lambda x: "已记录" if pd.notna(x) and str(x).strip() else "无AI历史数据")
+        df["ai_decision_disp"] = df["ai_decision"].fillna("无AI历史数据")
+        df["ai_model_disp"] = df["ai_model"].fillna("--")
+        df["ai_alignment_disp"] = df["ai_alignment"].fillna("无AI历史数据")
+
+        # 公平成交条件：与电脑版一致，仅统计次日可买入(entry_valid==1)且已追踪样本
+        eligible = df[(df["entry_valid"] == 1) & (df["track_status"].isin(["completed", "partial"]))].copy()
+        if not eligible.empty:
+            eligible["net_ret"] = eligible.apply(lambda r: self._net_sim_return(r, cost_pct=cost_pct), axis=1)
+            eligible = eligible.dropna(subset=["net_ret"])
+        else:
+            eligible["net_ret"] = pd.Series(dtype=float)
+
+        quant_all = self._calc_group_metrics(eligible)
+
+        has_ai = eligible[eligible["ai_status"] == "已记录"] if not eligible.empty else eligible
+        ai_assisted_df = has_ai[(has_ai["ai_decision"] == "买入") & (has_ai["ai_major_risk"].fillna(0) == 0)] if not has_ai.empty else has_ai
+        ai_divergent_df = has_ai[has_ai["ai_alignment"].astype(str).str.startswith("分歧")] if not has_ai.empty else has_ai
+
+        ai_assisted = self._calc_group_metrics(ai_assisted_df)
+        ai_divergent = self._calc_group_metrics(ai_divergent_df)
+
+        agree_cnt = int(has_ai["ai_alignment"].astype(str).str.startswith("一致").sum()) if not has_ai.empty else 0
+        agree_rate = round(agree_cnt / len(has_ai) * 100.0, 2) if len(has_ai) > 0 else 0.0
+
+        df["net_ret"] = df.apply(lambda r: self._net_sim_return(r, cost_pct=cost_pct) if r.get("entry_valid") == 1 else None, axis=1)
+        detail_cols = [
+            "trade_date", "code", "name", "score", "price", "ai_decision_disp",
+            "ai_model_disp", "ai_alignment_disp", "ret_1d", "ret_3d", "ret_5d",
+            "max_gain_5d", "max_dd_5d", "net_ret", "entry_valid", "track_status",
+        ]
+        details = df[[c for c in detail_cols if c in df.columns]].copy()
+
+        return {
+            "days": days or "all",
+            "quant_all": quant_all,
+            "ai_assisted": ai_assisted,
+            "ai_divergent": ai_divergent,
+            "ai_recorded_count": len(has_ai),
+            "ai_agreement_rate": agree_rate,
+            "details": details,
+        }
