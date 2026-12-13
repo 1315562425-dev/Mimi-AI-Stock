@@ -61,9 +61,9 @@ final class MimiDeepSeekTests: XCTestCase {
         XCTAssertEqual(ds.maskedAPIKey(), "sk-t••••5678")
 
         // 确认密钥未进入 SQLite kv 表
-        let kvRows = try db.query("SELECT k, v FROM kv")
+        let kvRows = try db.query("SELECT key, value FROM kv")
         for r in kvRows {
-            let v = r["v"] as? String ?? ""
+            let v = r["value"] as? String ?? ""
             XCTAssertFalse(v.contains(secret), "API Key 严禁写入 SQLite")
         }
 
