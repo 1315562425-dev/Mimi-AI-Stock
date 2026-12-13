@@ -249,7 +249,12 @@ final class MimiDeepSeekTests: XCTestCase {
                 subScores: SubScores(trend: 15, volAmt: 12, sector: 14, fundFlow: 6, pattern: 8, riskDeduct: 2),
                 scoreDisclaimer: ""
             )
-            let plan = TradePlan(entryLow: 10, entryHigh: 10.5, stopLoss: 9.5, takeProfit: 11.5, qty: 100, posPct: 10, maxLoss: 50, riskReward: 2.0)
+            let plan = TradePlan(
+                refClose: 10.2, atr14: 0.4, entryLow: 10.0, entryHigh: 10.5,
+                breakoutPrice: 10.35, pullbackPrice: 10.0, stopLoss: 9.5, takeProfit: 11.5,
+                stopPct: 5.0, rewardRisk: 2.0, invalidCondition: "跌破9.50",
+                suggestedQty: 100, estimatedBuyFee: 5.0, maxPlannedLoss: 50.0
+            )
             return SelectedCandidate(
                 rank: idx + 1,
                 code: String(format: "00000%d", idx + 1),
