@@ -14,6 +14,7 @@ final class AppViewModel: ObservableObject {
     let intradayMonitor: IntradayMonitorService?
     let lhbService: LHBAnalyzerService?
     let reviewService: DailyReviewService?
+    let deepSeek: DeepSeekService?
 
     @Published var initError: String = ""
     @Published var healthItems: [HealthCheckItem] = []
@@ -51,6 +52,20 @@ final class AppViewModel: ObservableObject {
     @Published var evalReport: StrategyEvaluationReport? = nil
     @Published var dailyReviewMarkdown: String = ""
 
+    // DeepSeek 官方 API & 精选分级状态
+    @Published var formalPicks: [WatchlistItem] = []
+    @Published var backupPicks: [WatchlistItem] = []
+    @Published var stockAIResults: [String: DeepSeekStockAnalysis] = [:]
+    @Published var analyzingCodes: Set<String> = []
+    @Published var deepSeekConfigured: Bool = false
+    @Published var deepSeekMaskedKey: String = "未配置"
+    @Published var deepSeekConfig: DeepSeekBudgetConfig = DeepSeekBudgetConfig()
+    @Published var deepSeekUsage: DeepSeekDailyUsage = DeepSeekDailyUsage(date: "", calls: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, estimatedCostUSD: 0)
+    @Published var deepSeekTestMessage: String = ""
+    @Published var isTestingDeepSeek: Bool = false
+    @Published var holdingAIResults: [Int64: String] = [:]
+    @Published var dailyReviewAI: String = ""
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -71,6 +86,7 @@ final class AppViewModel: ObservableObject {
             let monitor = IntradayMonitorService(repo: repository, db: database)
             let lhb = LHBAnalyzerService(db: database)
             let review = DailyReviewService(db: database, repo: repository, paper: paper)
+            let ds = DeepSeekService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -82,10 +98,12 @@ final class AppViewModel: ObservableObject {
             self.intradayMonitor = monitor
             self.lhbService = lhb
             self.reviewService = review
+            self.deepSeek = ds
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             refreshBatchCState()
             refreshBatchDState()
+            refreshDeepSeekState()
         } catch {
             self.db = nil
             self.repo = nil
@@ -98,6 +116,7 @@ final class AppViewModel: ObservableObject {
             self.intradayMonitor = nil
             self.lhbService = nil
             self.reviewService = nil
+            self.deepSeek = nil
             self.initError = error.localizedDescription
         }
     }
@@ -155,12 +174,25 @@ final class AppViewModel: ObservableObject {
         lastRegime = outcome.regime
         hotSectors = outcome.hotSectors
         watchlist = outcome.watchlist
+        formalPicks = Array(outcome.watchlist.filter { $0.score >= 80.0 }.prefix(5))
+        backupPicks = outcome.watchlist.filter { $0.score >= 75.0 && $0.score < 80.0 }
         watchlistMessage = outcome.watchlistMessage.isEmpty ? outcome.error : outcome.watchlistMessage
         if outcome.error.isEmpty {
-            screenerStatusText = "扫描 \(outcome.scannedCount) 只 · 初筛 \(outcome.stage1Count) 只 · \(outcome.source)"
+            screenerStatusText = "扫描 \(outcome.scannedCount) 只 · 初筛 \(outcome.stage1Count) 只 · 正式精选 \(formalPicks.count) 只 · \(outcome.source)"
             let saved = signalTracker.saveDailySignals(candidates: outcome.candidates, dataSource: outcome.source, dataTime: outcome.tradeDate)
-            screenProgressText = "完成（新增信号记录 \(saved) 条）"
+            screenProgressText = "量化完成（新增信号 \(saved) 条）"
             signalHistory = signalTracker.queryHistory()
+
+            // 仅对正式精选（3~5只）自动调用 DeepSeek，严禁全市场数千只逐只调用
+            if let ds = deepSeek, ds.hasAPIKey(), ds.loadConfig().autoAnalyzeFormalPicks, !formalPicks.isEmpty {
+                screenProgressText = "正在为 \(formalPicks.count) 只正式精选请求 DeepSeek 独立分析..."
+                for item in formalPicks {
+                    let res = await ds.analyzeCandidate(item, tradeDate: outcome.tradeDate, marketAdvice: outcome.regime.advice, forceRefresh: false)
+                    stockAIResults[item.code] = res
+                }
+                refreshDeepSeekState()
+                screenProgressText = "选股与 DeepSeek 分析完成（正式精选 \(formalPicks.count) 只）"
+            }
         } else {
             screenerStatusText = "扫描失败：\(outcome.error)"
             screenProgressText = ""
@@ -303,5 +335,76 @@ final class AppViewModel: ObservableObject {
         refreshBatchCState()
         refreshBatchDState()
         refreshLocalDiagnostics()
+    }
+
+    // MARK: - DeepSeek API 管理、按需分析与费用统计
+    func refreshDeepSeekState() {
+        guard let ds = deepSeek else { return }
+        deepSeekConfigured = ds.hasAPIKey()
+        deepSeekMaskedKey = ds.maskedAPIKey()
+        deepSeekConfig = ds.loadConfig()
+        deepSeekUsage = ds.loadTodayUsage()
+    }
+
+    func saveDeepSeekAPIKey(_ key: String) -> Bool {
+        guard let ds = deepSeek else { return false }
+        let ok = ds.saveAPIKey(key)
+        refreshDeepSeekState()
+        deepSeekTestMessage = ok ? "API Key 已安全保存至 iOS Keychain" : "保存失败：Key 不能为空"
+        return ok
+    }
+
+    func deleteDeepSeekAPIKey() {
+        guard let ds = deepSeek else { return }
+        _ = ds.deleteAPIKey()
+        refreshDeepSeekState()
+        deepSeekTestMessage = "已从 Keychain 删除 DeepSeek API Key"
+    }
+
+    func saveDeepSeekBudgetConfig(_ cfg: DeepSeekBudgetConfig) {
+        guard let ds = deepSeek else { return }
+        ds.saveConfig(cfg)
+        refreshDeepSeekState()
+    }
+
+    func testDeepSeekConnection() async {
+        guard let ds = deepSeek else { return }
+        isTestingDeepSeek = true
+        defer {
+            isTestingDeepSeek = false
+            refreshDeepSeekState()
+        }
+        let res = await ds.testConnection()
+        deepSeekTestMessage = res.message
+    }
+
+    func analyzeStockWithDeepSeek(_ item: WatchlistItem, forceRefresh: Bool = false) async {
+        guard let ds = deepSeek else { return }
+        analyzingCodes.insert(item.code)
+        defer {
+            analyzingCodes.remove(item.code)
+            refreshDeepSeekState()
+        }
+        let adv = lastRegime?.advice ?? "震荡"
+        let res = await ds.analyzeCandidate(item, tradeDate: todayString, marketAdvice: adv, forceRefresh: forceRefresh)
+        stockAIResults[item.code] = res
+    }
+
+    func diagnoseHoldingWithDeepSeek(holding: UserHoldingRecord, currentPrice: Double, diag: HoldingDiagnosis) async {
+        guard let ds = deepSeek else { return }
+        analyzingCodes.insert(holding.code)
+        defer {
+            analyzingCodes.remove(holding.code)
+            refreshDeepSeekState()
+        }
+        let res = await ds.analyzeHolding(holding: holding, currentPrice: currentPrice, diag: diag)
+        holdingAIResults[holding.id] = res.text
+    }
+
+    func summarizeDailyReviewWithDeepSeek() async {
+        guard let ds = deepSeek, !dailyReviewMarkdown.isEmpty else { return }
+        let res = await ds.summarizeDailyReview(markdown: dailyReviewMarkdown)
+        dailyReviewAI = res.text
+        refreshDeepSeekState()
     }
 }

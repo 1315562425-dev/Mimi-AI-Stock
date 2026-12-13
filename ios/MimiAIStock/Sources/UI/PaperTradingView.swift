@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 struct PaperTradingView: View {
@@ -17,11 +16,11 @@ struct PaperTradingView: View {
                         // 1. 账户总览卡片
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("10,000 元模拟账户")
+                                Text("模拟交易账户")
                                     .font(.headline)
                                     .foregroundColor(.white)
                                 Spacer()
-                                Text("纯模拟 · 禁止实盘")
+                                Text("T+1 · 100股整手 · 纯模拟")
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 8).padding(.vertical, 3)
                                     .background(MimiTheme.accentBlue.opacity(0.2))
@@ -30,12 +29,12 @@ struct PaperTradingView: View {
                             }
                             Divider().background(MimiTheme.border)
                             HStack {
-                                VStack(alignment: .leading) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text("总资产").font(.caption).foregroundColor(MimiTheme.textMuted)
                                     Text(String(format: "¥%.2f", s.total)).font(.title3.bold().monospacedDigit()).foregroundColor(.white)
                                 }
                                 Spacer()
-                                VStack(alignment: .trailing) {
+                                VStack(alignment: .trailing, spacing: 2) {
                                     Text("累计收益率").font(.caption).foregroundColor(MimiTheme.textMuted)
                                     Text(String(format: "%+.2f%%", s.cumReturnPct)).font(.title3.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(s.cumReturnPct))
                                 }
@@ -51,24 +50,21 @@ struct PaperTradingView: View {
                             .foregroundColor(MimiTheme.textMuted)
 
                             HStack(spacing: 10) {
-                                Button("模拟买入演练") { showSimBuy = true }
+                                Button("模拟买入") { showSimBuy = true }
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(MimiTheme.accentBlue).foregroundColor(.black).cornerRadius(6)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
                                 Button("推进T+1日") { vm.rollPaperTradingDay() }
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(MimiTheme.border).foregroundColor(.white).cornerRadius(6)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(MimiTheme.border).foregroundColor(.white).cornerRadius(8)
                                 Spacer()
                                 Button("重置账户") { showResetAlert = true }
                                     .font(.caption.bold())
                                     .foregroundColor(MimiTheme.warnAmber)
                             }
                         }
-                        .padding(16)
-                        .background(MimiTheme.bgCard)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(MimiTheme.border, lineWidth: 1))
-                        .cornerRadius(12)
+                        .cardStyle()
                     }
 
                     if !vm.paperActionMessage.isEmpty {
@@ -77,38 +73,21 @@ struct PaperTradingView: View {
                             .foregroundColor(MimiTheme.accentBlue)
                     }
 
-                    // 2. 资金曲线（Swift Charts）
-                    if !vm.equityCurve.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("模拟资金曲线")
-                                .font(.subheadline.bold())
-                                .foregroundColor(.white)
-                            Chart(vm.equityCurve) { pt in
-                                LineMark(
-                                    x: .value("日期", pt.date),
-                                    y: .value("总资产", pt.total)
-                                )
-                                .foregroundStyle(MimiTheme.stockUp)
-                            }
-                            .frame(height: 160)
-                        }
-                        .padding(16)
-                        .background(MimiTheme.bgCard)
-                        .cornerRadius(12)
-                    }
-
-                    // 3. 模拟持仓（含 T+1 可卖数量）
+                    // 2. 模拟持仓（含 T+1 可卖数量）
                     Text("模拟持仓（\(vm.paperPositions.count)/3）")
                         .font(.subheadline.bold())
                         .foregroundColor(.white)
                     if vm.paperPositions.isEmpty {
-                        Text("当前空仓").font(.footnote).foregroundColor(MimiTheme.textMuted)
-                            .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(MimiTheme.bgCard).cornerRadius(10)
+                        Text("当前空仓")
+                            .font(.footnote)
+                            .foregroundColor(MimiTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .cardStyle()
                     } else {
                         ForEach(vm.paperPositions) { p in
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(p.code) \(p.name)")
+                                    Text("\(p.name) \(p.code)")
                                         .font(.subheadline.bold()).foregroundColor(.white)
                                     Text("持仓 \(p.qty)股 · 可卖 \(p.availQty)股(T+1) · 成本 \(String(format: "%.2f", p.costPrice))")
                                         .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
@@ -118,62 +97,72 @@ struct PaperTradingView: View {
                                     vm.submitPaperSell(code: p.code, price: p.lastPrice)
                                 }
                                 .font(.caption.bold())
-                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(p.availQty > 0 ? MimiTheme.stockDown : MimiTheme.border)
                                 .foregroundColor(p.availQty > 0 ? .black : MimiTheme.textMuted)
                                 .cornerRadius(6)
+                            }
+                            .cardStyle()
+                        }
+                    }
+
+                    // 3. 成交记录（含手续费与盈亏）
+                    Text("成交记录（最近 \(vm.paperTrades.count) 笔）")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                    if vm.paperTrades.isEmpty {
+                        Text("暂无模拟成交记录")
+                            .font(.footnote)
+                            .foregroundColor(MimiTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .cardStyle()
+                    } else {
+                        ForEach(vm.paperTrades.prefix(25)) { tr in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(tr.name) \(tr.code) · \(tr.qty)股 [\(tr.status)]")
+                                        .font(.caption.bold()).foregroundColor(.white)
+                                    Text("买 \(tr.buyDate) @ \(String(format: "%.2f", tr.buyPrice))" + (tr.sellPrice != nil ? " → 卖 \(tr.sellDate) @ \(String(format: "%.2f", tr.sellPrice!))" : ""))
+                                        .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                                    Text(String(format: "手续费+印花税：¥%.2f", tr.buyFee + tr.sellFee + tr.sellTax))
+                                        .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                                }
+                                Spacer()
+                                if let pnl = tr.pnl {
+                                    Text(String(format: "%+.2f", pnl))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundColor(MimiTheme.pnlColor(pnl))
+                                }
                             }
                             .padding(12)
                             .background(MimiTheme.bgCard)
                             .cornerRadius(10)
                         }
                     }
-
-                    // 4. 模拟成交记录
-                    Text("模拟成交流水（最近 \(vm.paperTrades.count) 笔）")
-                        .font(.subheadline.bold())
-                        .foregroundColor(.white)
-                    ForEach(vm.paperTrades.prefix(20)) { tr in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(tr.code) \(tr.name) · \(tr.qty)股 [\(tr.status)]")
-                                    .font(.caption.bold()).foregroundColor(.white)
-                                Text("买 \(tr.buyDate) @ \(String(format: "%.2f", tr.buyPrice))" + (tr.sellPrice != nil ? " → 卖 \(tr.sellDate) @ \(String(format: "%.2f", tr.sellPrice!))" : ""))
-                                    .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
-                            }
-                            Spacer()
-                            if let pnl = tr.pnl {
-                                Text(String(format: "%+.2f", pnl))
-                                    .font(.caption.bold().monospacedDigit())
-                                    .foregroundColor(MimiTheme.pnlColor(pnl))
-                            }
-                        }
-                        .padding(10)
-                        .background(MimiTheme.bgCard)
-                        .cornerRadius(8)
-                    }
                 }
                 .padding(16)
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle("交易记录")
+            .navigationTitle("模拟交易")
             .navigationBarTitleDisplayMode(.inline)
             .alert("确认重置模拟账户？", isPresented: $showResetAlert) {
                 Button("取消", role: .cancel) {}
-                Button("确认重置(自动备份)", role: .destructive) { vm.resetPaperAccount() }
+                Button("重置为 10,000 元", role: .destructive) { vm.resetPaperAccount() }
+            } message: {
+                Text("重置前将自动备份 SQLite 数据库。")
             }
             .sheet(isPresented: $showSimBuy) {
                 NavigationStack {
                     Form {
-                        TextField("代码", text: $buyCode)
-                        TextField("名称", text: $buyName)
-                        TextField("模拟价格", text: $buyPrice).keyboardType(.decimalPad)
+                        TextField("6位代码", text: $buyCode).keyboardType(.numberPad)
+                        TextField("股票名称", text: $buyName)
+                        TextField("买入参考价", text: $buyPrice).keyboardType(.decimalPad)
                     }
-                    .navigationTitle("模拟买入（2%风控/T+1）")
+                    .navigationTitle("模拟买入（2%风险算手数）")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("取消") { showSimBuy = false } }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("提交模拟买单") {
+                            Button("下单") {
                                 if let p = Double(buyPrice) {
                                     vm.submitPaperBuy(code: buyCode, name: buyName, price: p)
                                     showSimBuy = false

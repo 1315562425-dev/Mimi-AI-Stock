@@ -14,54 +14,60 @@ struct MyHoldingsView: View {
     @State private var selectedPhoto: PhotosPickerItem? = nil
     @State private var ocrStatus = ""
 
+    // 隐私预览确认弹窗状态（DeepSeek 持仓诊断必须用户主动触发且确认发送内容）
+    @State private var pendingDiagHolding: UserHoldingRecord? = nil
+    @State private var pendingDiagPreview: String = ""
+    @State private var pendingDiagLocal: HoldingDiagnosis? = nil
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // 顶部说明与操作按钮
+                    // 顶部说明与录入按钮
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("我的持仓顾问（实盘记录）")
+                            Text("我的持仓")
                                 .font(.headline)
                                 .foregroundColor(.white)
                             Spacer()
                             Button {
                                 showAddSheet = true
                             } label: {
-                                Label("录入持仓", systemImage: "plus.circle.fill")
+                                Label("录入持仓", systemImage: "plus")
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
                                     .background(MimiTheme.accentBlue)
-                                    .foregroundColor(.black)
+                                    .foregroundColor(.white)
                                     .cornerRadius(8)
                             }
                         }
-                        Text("本页面仅记录您手动录入或截图识别确认的个人持仓，与历史选股信号、模拟账户严格隔离，绝不连接真实券商。")
+                        Text("仅记录您手动录入或截图识别确认的持仓，绝不连接真实券商。DeepSeek 诊断仅在您确认后发送脱敏参数。")
                             .font(.caption2)
                             .foregroundColor(MimiTheme.textMuted)
                     }
-                    .padding(16)
-                    .background(MimiTheme.bgCard)
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(MimiTheme.border, lineWidth: 1))
-                    .cornerRadius(12)
+                    .cardStyle()
 
                     if vm.userHoldings.isEmpty {
-                        Text("暂无个人持仓记录，点击右上角「录入持仓」或通过截图离线识别录入。")
+                        Text("暂无持仓记录，点击右上角「录入持仓」或通过截图离线识别录入。")
                             .font(.footnote)
                             .foregroundColor(MimiTheme.textMuted)
-                            .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(MimiTheme.bgCard)
-                            .cornerRadius(12)
+                            .cardStyle()
                     } else {
                         ForEach(vm.userHoldings) { h in
-                            let diag = PositionAdvisorService.diagnose(holding: h, currentPrice: h.costPrice, currentDate: vm.todayString)
-                            VStack(alignment: .leading, spacing: 8) {
+                            let curPrice = h.costPrice
+                            let diag = PositionAdvisorService.diagnose(holding: h, currentPrice: curPrice, currentDate: vm.todayString)
+                            let pnlAmt = (curPrice - h.costPrice) * Double(h.qty)
+                            let pnlPct = h.costPrice > 0 ? (curPrice - h.costPrice) / h.costPrice * 100.0 : 0.0
+
+                            VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text("\(h.code) \(h.name)")
+                                    Text("\(h.name) \(h.code)")
                                         .font(.headline)
                                         .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
                                     Spacer()
                                     Text(diag.actionLabel)
                                         .font(.caption.bold())
@@ -69,49 +75,105 @@ struct MyHoldingsView: View {
                                         .padding(.vertical, 3)
                                         .background(MimiTheme.accentBlue.opacity(0.2))
                                         .foregroundColor(MimiTheme.accentBlue)
-                                        .cornerRadius(5)
+                                        .cornerRadius(6)
                                 }
-                                HStack {
-                                    Text("成本 \(String(format: "%.2f", h.costPrice)) · \(h.qty)股")
-                                    Spacer()
-                                    Text("建仓 \(h.buyDate)")
-                                }
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.white)
 
-                                Text("止损 \(String(format: "%.2f", h.stopLoss)) | 止盈1 \(String(format: "%.2f", h.takeProfit1)) | 止盈2 \(String(format: "%.2f", h.takeProfit2))")
-                                    .font(.caption2.monospacedDigit())
+                                // 数量、成本、现价、盈亏
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("持仓 \(h.qty) 股")
+                                        Text("成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", curPrice))")
+                                    }
+                                    .font(.caption.monospacedDigit())
                                     .foregroundColor(MimiTheme.textMuted)
 
-                                Text("顾问建议：\(diag.conclusion)")
-                                    .font(.caption)
-                                    .foregroundColor(MimiTheme.okGreen)
+                                    Spacer()
 
-                                HStack(spacing: 10) {
-                                    Button("止盈卖出全部") {
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(String(format: "%+.2f 元", pnlAmt))
+                                        Text(String(format: "%+.2f%%", pnlPct))
+                                    }
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundColor(MimiTheme.pnlColor(pnlAmt))
+                                }
+
+                                // 止损止盈与下一步建议
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("止损：\(String(format: "%.2f", h.stopLoss))")
+                                            .foregroundColor(MimiTheme.stockDown)
+                                        Spacer()
+                                        Text("止盈1：\(String(format: "%.2f", h.takeProfit1))")
+                                            .foregroundColor(MimiTheme.stockUp)
+                                        Spacer()
+                                        Text("止盈2：\(String(format: "%.2f", h.takeProfit2))")
+                                            .foregroundColor(MimiTheme.stockUp)
+                                    }
+                                    .font(.caption.monospacedDigit())
+
+                                    Text("持仓诊断：\(diag.conclusion)")
+                                        .font(.caption)
+                                        .foregroundColor(MimiTheme.okGreen)
+                                    Text("下一步：\(diag.nextStep)")
+                                        .font(.caption2)
+                                        .foregroundColor(MimiTheme.textMuted)
+                                }
+                                .padding(10)
+                                .background(MimiTheme.bgMain)
+                                .cornerRadius(8)
+
+                                if let aiTxt = vm.holdingAIResults[h.id] {
+                                    Text(aiTxt)
+                                        .font(.caption)
+                                        .foregroundColor(.white)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(MimiTheme.bgElevated)
+                                        .cornerRadius(8)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        pendingDiagHolding = h
+                                        pendingDiagLocal = diag
+                                        pendingDiagPreview = DeepSeekService.buildHoldingPromptPreview(holding: h, currentPrice: curPrice, diag: diag)
+                                    } label: {
+                                        if vm.analyzingCodes.contains(h.code) {
+                                            ProgressView().scaleEffect(0.75)
+                                        } else {
+                                            Label("DeepSeek 诊断", systemImage: "sparkles")
+                                        }
+                                    }
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(MimiTheme.accentBlue.opacity(0.2))
+                                    .foregroundColor(MimiTheme.accentBlue)
+                                    .cornerRadius(6)
+                                    .disabled(vm.analyzingCodes.contains(h.code))
+
+                                    Spacer()
+
+                                    Button("止盈卖出") {
                                         vm.recordHoldingAction(holdingId: h.id, actionType: "take_profit", price: h.takeProfit1, qty: h.qty)
                                     }
                                     .font(.caption2.bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 5)
+                                    .padding(.horizontal, 8).padding(.vertical, 6)
                                     .background(MimiTheme.stockUp.opacity(0.2)).foregroundColor(MimiTheme.stockUp).cornerRadius(6)
 
                                     Button("止损清仓") {
                                         vm.recordHoldingAction(holdingId: h.id, actionType: "stop_loss", price: h.stopLoss, qty: h.qty)
                                     }
                                     .font(.caption2.bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 5)
+                                    .padding(.horizontal, 8).padding(.vertical, 6)
                                     .background(MimiTheme.stockDown.opacity(0.2)).foregroundColor(MimiTheme.stockDown).cornerRadius(6)
                                 }
                             }
-                            .padding(14)
-                            .background(MimiTheme.bgCard)
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(MimiTheme.border, lineWidth: 1))
-                            .cornerRadius(12)
+                            .cardStyle()
                         }
                     }
 
                     if !vm.userActions.isEmpty {
-                        Text("最近个人操作流水")
+                        Text("最近个人操作记录")
                             .font(.subheadline.bold())
                             .foregroundColor(.white)
                         ForEach(vm.userActions.prefix(15)) { act in
@@ -137,6 +199,20 @@ struct MyHoldingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showAddSheet) {
                 addHoldingSheet
+            }
+            .sheet(item: $pendingDiagHolding) { holding in
+                DeepSeekPrivacyConfirmSheet(
+                    title: "确认发送至 DeepSeek 官方云端",
+                    previewText: pendingDiagPreview,
+                    onCancel: { pendingDiagHolding = nil },
+                    onConfirm: {
+                        let localDiag = pendingDiagLocal ?? PositionAdvisorService.diagnose(holding: holding, currentPrice: holding.costPrice, currentDate: vm.todayString)
+                        pendingDiagHolding = nil
+                        Task {
+                            await vm.diagnoseHoldingWithDeepSeek(holding: holding, currentPrice: holding.costPrice, diag: localDiag)
+                        }
+                    }
+                )
             }
         }
     }
@@ -213,5 +289,52 @@ struct MyHoldingsView: View {
         req.recognitionLanguages = ["zh-Hans", "en-US"]
         req.recognitionLevel = .accurate
         try? VNImageRequestHandler(cgImage: cgImage).perform([req])
+    }
+}
+
+private struct DeepSeekPrivacyConfirmSheet: View {
+    let title: String
+    let previewText: String
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("调用 DeepSeek 持仓诊断时，仅将以下必要脱敏行情与仓位参数发送至 DeepSeek 官方云端（api.deepseek.com）：")
+                    .font(.footnote)
+                    .foregroundColor(MimiTheme.textMuted)
+
+                ScrollView {
+                    Text(previewText)
+                        .font(.caption.monospaced())
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(MimiTheme.bgCard)
+                        .cornerRadius(10)
+                }
+
+                HStack(spacing: 12) {
+                    Button("取消", action: onCancel)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(MimiTheme.border)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+
+                    Button("确认发送诊断", action: onConfirm)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(MimiTheme.accentBlue)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
+                }
+            }
+            .padding(16)
+            .background(MimiTheme.bgMain.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }

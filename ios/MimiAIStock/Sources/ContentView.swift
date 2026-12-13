@@ -1,16 +1,17 @@
 import SwiftUI
 
 enum MimiTheme {
-    static let bgMain = Color(red: 13/255, green: 17/255, blue: 23/255)       // #0d1117
-    static let bgCard = Color(red: 22/255, green: 27/255, blue: 34/255)       // #161b22
-    static let border = Color(red: 48/255, green: 54/255, blue: 61/255)       // #30363d
-    static let accentBlue = Color(red: 88/255, green: 166/255, blue: 255/255) // #58a6ff
+    static let bgMain = Color(red: 11/255, green: 15/255, blue: 25/255)         // #0b0f19
+    static let bgCard = Color(red: 17/255, green: 24/255, blue: 39/255)         // #111827
+    static let bgElevated = Color(red: 22/255, green: 31/255, blue: 48/255)     // #161f30
+    static let border = Color(red: 30/255, green: 41/255, blue: 59/255)         // #1e293b
+    static let accentBlue = Color(red: 59/255, green: 130/255, blue: 246/255)   // #3b82f6
     // A 股标准颜色：红涨绿跌
-    static let stockUp = Color(red: 248/255, green: 81/255, blue: 73/255)     // #f85149 (上涨红)
-    static let stockDown = Color(red: 63/255, green: 185/255, blue: 80/255)   // #3fb950 (下跌绿)
-    static let okGreen = Color(red: 63/255, green: 185/255, blue: 80/255)     // #3fb950 (系统正常)
-    static let warnAmber = Color(red: 210/255, green: 153/255, blue: 34/255)  // #d29922
-    static let textMuted = Color(red: 139/255, green: 148/255, blue: 158/255) // #8b949e
+    static let stockUp = Color(red: 239/255, green: 68/255, blue: 68/255)       // #ef4444 (上涨红)
+    static let stockDown = Color(red: 34/255, green: 197/255, blue: 94/255)     // #22c55e (下跌绿)
+    static let okGreen = Color(red: 34/255, green: 197/255, blue: 94/255)       // #22c55e (系统正常)
+    static let warnAmber = Color(red: 245/255, green: 158/255, blue: 11/255)    // #f59e0b
+    static let textMuted = Color(red: 148/255, green: 163/255, blue: 184/255)   // #94a3b8
 
     static func pnlColor(_ value: Double) -> Color {
         if value > 0 { return stockUp }
@@ -22,44 +23,50 @@ enum MimiTheme {
 struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @StateObject private var stage0Store = Stage0SQLiteStore()
+    @State private var selectedTab: Int = 0
 
     init(vm: AppViewModel) {
         self.vm = vm
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(red: 22/255, green: 27/255, blue: 34/255, alpha: 1.0)
+        appearance.backgroundColor = UIColor(red: 15/255, green: 22/255, blue: 36/255, alpha: 1.0)
         UITabBar.appearance().standardAppearance = appearance
         UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             if let auto = vm.automation {
-                HomeView(vm: vm, auto: auto)
+                HomeView(vm: vm, auto: auto, selectedTab: $selectedTab)
                     .tabItem {
-                        Label("首页", systemImage: "chart.line.uptrend.xyaxis")
+                        Label("首页", systemImage: "house.fill")
                     }
+                    .tag(0)
             }
 
             StockScreenerView(vm: vm)
                 .tabItem {
-                    Label("股票推荐", systemImage: "sparkles")
+                    Label("AI选股", systemImage: "sparkles")
                 }
+                .tag(1)
 
             MyHoldingsView(vm: vm)
                 .tabItem {
                     Label("我的持仓", systemImage: "briefcase.fill")
                 }
+                .tag(2)
 
             PaperTradingView(vm: vm)
                 .tabItem {
-                    Label("交易记录", systemImage: "list.bullet.rectangle")
+                    Label("模拟交易", systemImage: "arrow.left.arrow.right")
                 }
+                .tag(3)
 
-            QuantLabView(vm: vm, stage0Store: stage0Store)
+            MineView(vm: vm, stage0Store: stage0Store)
                 .tabItem {
-                    Label("量化与设置", systemImage: "slider.horizontal.3")
+                    Label("我的", systemImage: "person.crop.circle")
                 }
+                .tag(4)
         }
         .tint(MimiTheme.accentBlue)
     }
@@ -68,325 +75,183 @@ struct ContentView: View {
 private struct HomeView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var auto: MarketAutomationService
-
-    private var appVersion: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
-        return "v\(ver) (Build \(build))"
-    }
-
-    private var nextRefreshText: String {
-        guard auto.autoRefreshEnabled else { return "已暂停（手动模式）" }
-        guard let next = auto.nextRefreshAt else { return "准备中" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        return "\(f.string(from: next))（\(auto.nextRefreshCountdown)s）"
-    }
-
-    private var statusBadgeColor: Color {
-        if auto.isOffline || auto.isStaleData || auto.marketStatusLabel == "缺失" {
-            return MimiTheme.warnAmber
-        }
-        return MimiTheme.accentBlue
-    }
+    @Binding var selectedTab: Int
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1. 系统总览
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("咪咪 AI 选股系统")
-                                    .font(.title2.bold())
-                                    .foregroundColor(.white)
-                                Text("iOS 原生端 · \(appVersion)")
-                                    .font(.subheadline)
-                                    .foregroundColor(MimiTheme.accentBlue)
-                            }
-                            Spacer()
-                            Label(auto.autoRefreshEnabled ? "自动监控" : "手动模式", systemImage: "bolt.horizontal.circle.fill")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background((auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.warnAmber).opacity(0.18))
-                                .foregroundColor(auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                                .clipShape(Capsule())
+                VStack(alignment: .leading, spacing: 12) {
+                    // 1. 顶部行情与刷新状态条
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("咪咪 AI 选股")
+                                .font(.title3.bold())
+                                .foregroundColor(.white)
+                            Text("更新：\(auto.lastUpdatedAt) · \(auto.marketStatusLabel)")
+                                .font(.caption)
+                                .foregroundColor(auto.isOffline ? MimiTheme.warnAmber : MimiTheme.textMuted)
                         }
-
-                        Divider().background(MimiTheme.border)
-
-                        InfoRow(label: "运行阶段", value: auto.phaseNote)
-                        InfoRow(label: "模拟账户", value: "10,000 元 · 单笔风险 2%")
-                        InfoRow(label: "涨跌配色", value: "A股标准（红涨绿跌）", valueColor: MimiTheme.stockUp)
+                        Spacer()
+                        Button {
+                            Task { await vm.manualRefreshMarket() }
+                        } label: {
+                            if auto.isRefreshing {
+                                ProgressView().scaleEffect(0.85)
+                            } else {
+                                Label("刷新", systemImage: "arrow.clockwise")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(MimiTheme.accentBlue)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(8)
+                            }
+                        }
+                        .disabled(auto.isRefreshing)
                     }
-                    .cardStyle()
+                    .padding(.horizontal, 2)
 
-                    // 2. 大盘指数自动行情卡片
-                    VStack(alignment: .leading, spacing: 10) {
+                    // 2. 市场环境与风险等级卡片
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("大盘指数（统一行情托管）")
-                                .font(.headline)
+                            Text("市场环境")
+                                .font(.subheadline.bold())
                                 .foregroundColor(.white)
                             Spacer()
-                            Button {
-                                Task { await vm.manualRefreshMarket() }
-                            } label: {
-                                if auto.isRefreshing {
-                                    ProgressView().scaleEffect(0.8)
-                                } else {
-                                    Label("立即刷新", systemImage: "arrow.clockwise")
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(MimiTheme.accentBlue)
-                                        .foregroundColor(.black)
-                                        .cornerRadius(6)
-                                }
+                            if let reg = vm.lastRegime {
+                                Text("\(reg.advice) · 风险\(reg.riskLevel)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background((reg.allowTrade ? MimiTheme.okGreen : MimiTheme.warnAmber).opacity(0.18))
+                                    .foregroundColor(reg.allowTrade ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                                    .cornerRadius(6)
+                            } else {
+                                Text(auto.phaseNote)
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.accentBlue)
                             }
-                            .disabled(auto.isRefreshing)
                         }
 
-                        InfoRow(label: "数据来源", value: auto.marketSource)
-                        InfoRow(label: "行情状态", value: "\(auto.marketStatusLabel)（\(auto.respMs)ms）", valueColor: statusBadgeColor)
-                        InfoRow(label: "最后更新", value: auto.lastUpdatedAt)
-                        InfoRow(label: "下次刷新", value: nextRefreshText, valueColor: auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.textMuted)
-
-                        if !auto.lastError.isEmpty {
-                            Text("提示：\(auto.lastError)")
-                                .font(.caption)
-                                .foregroundColor(MimiTheme.warnAmber)
-                        }
-
-                        Divider().background(MimiTheme.border)
-
-                        if auto.indices.isEmpty {
-                            Text("正在自动检查或等待网络响应，绝不展示虚假行情。")
-                                .font(.footnote)
-                                .foregroundColor(MimiTheme.textMuted)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                ForEach(auto.indices) { idx in
-                                    VStack(alignment: .leading, spacing: 4) {
+                        if !auto.indices.isEmpty {
+                            HStack(spacing: 8) {
+                                ForEach(auto.indices.prefix(3)) { idx in
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(idx.name)
-                                            .font(.caption)
+                                            .font(.caption2)
                                             .foregroundColor(MimiTheme.textMuted)
+                                            .lineLimit(1)
                                         Text(String(format: "%.2f", idx.price))
-                                            .font(.subheadline.bold().monospacedDigit())
+                                            .font(.caption.bold().monospacedDigit())
                                             .foregroundColor(MimiTheme.pnlColor(idx.pctChg))
                                         Text(String(format: "%+.2f%%", idx.pctChg))
-                                            .font(.caption.bold().monospacedDigit())
+                                            .font(.caption2.bold().monospacedDigit())
                                             .foregroundColor(MimiTheme.pnlColor(idx.pctChg))
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(10)
+                                    .padding(8)
                                     .background(MimiTheme.bgMain)
                                     .cornerRadius(8)
                                 }
                             }
                         }
+
+                        if let reg = vm.lastRegime {
+                            Text(reg.reason)
+                                .font(.caption)
+                                .foregroundColor(MimiTheme.textMuted)
+                                .lineLimit(2)
+                        }
                     }
                     .cardStyle()
 
-                    // 3. 系统健康检查
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("系统健康检查")
-                            .font(.headline)
-                            .foregroundColor(.white)
+                    // 3. 今日正式精选卡片（点击进入 AI 选股）
+                    Button {
+                        selectedTab = 1
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("今日正式精选（≥80分）")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Text("\(vm.formalPicks.count) 只")
+                                    .font(.headline.bold().monospacedDigit())
+                                    .foregroundColor(vm.formalPicks.isEmpty ? MimiTheme.warnAmber : MimiTheme.stockUp)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
 
-                        ForEach(vm.healthItems) { item in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: item.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .foregroundColor(item.ok ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                                    .font(.footnote)
-                                VStack(alignment: .leading, spacing: 2) {
+                            if vm.formalPicks.isEmpty {
+                                Text(vm.watchlist.isEmpty ? "点击前往「AI选股」执行全市场扫描" : "今日未达 80 分门槛，建议空仓观察")
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.textMuted)
+                            } else {
+                                ForEach(vm.formalPicks.prefix(3)) { item in
                                     HStack {
-                                        Text(item.name)
-                                            .font(.footnote.bold())
+                                        Text("\(item.code) \(item.name)")
+                                            .font(.caption.bold())
                                             .foregroundColor(.white)
                                         Spacer()
-                                        Text(item.status)
-                                            .font(.caption.bold())
-                                            .foregroundColor(item.ok ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                                    }
-                                    Text(item.detail)
-                                        .font(.caption)
-                                        .foregroundColor(MimiTheme.textMuted)
-                                }
-                            }
-                        }
-                    }
-                    .cardStyle()
-                }
-                .padding(16)
-            }
-            .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle("咪咪 AI 选股")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
-}
-
-private struct PlaceholderModuleView: View {
-    let title: String
-    let icon: String
-    let stageLabel: String
-    let description: String
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                Spacer()
-                Image(systemName: icon)
-                    .font(.system(size: 44))
-                    .foregroundColor(MimiTheme.accentBlue)
-                Text(title)
-                    .font(.title2.bold())
-                    .foregroundColor(.white)
-                Text(stageLabel)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(MimiTheme.warnAmber.opacity(0.2))
-                    .foregroundColor(MimiTheme.warnAmber)
-                    .clipShape(Capsule())
-                Text(description)
-                    .font(.footnote)
-                    .multilineTextAlignment(.center)
-                    .foregroundColor(MimiTheme.textMuted)
-                    .padding(.horizontal, 28)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
-}
-
-struct SettingsBodyView: View {
-    @ObservedObject var vm: AppViewModel
-    var auto: MarketAutomationService?
-    @ObservedObject var stage0Store: Stage0SQLiteStore
-
-    var body: some View {
-        ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1. 行情自动化设置
-                    if let auto {
-                        AutomationSettingsCard(auto: auto)
-                    }
-
-                    // 2. 27 张 SQLite 表与备份管理
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("本地数据库与备份（mimi.db）")
-                                .font(.headline)
-                                .foregroundColor(.white)
-                            Spacer()
-                            Text("\(vm.tableCounts.count)/27 表")
-                                .font(.caption.bold())
-                                .foregroundColor(MimiTheme.okGreen)
-                        }
-
-                        HStack(spacing: 12) {
-                            Button {
-                                vm.createBackup()
-                            } label: {
-                                Label("立即备份数据库", systemImage: "square.and.arrow.down")
-                                    .font(.caption.bold())
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(MimiTheme.accentBlue)
-                                    .foregroundColor(.black)
-                                    .cornerRadius(8)
-                            }
-                            Button {
-                                vm.refreshLocalDiagnostics()
-                            } label: {
-                                Label("刷新统计", systemImage: "arrow.clockwise")
-                                    .font(.caption.bold())
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(MimiTheme.border)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(8)
-                            }
-                        }
-
-                        if !vm.backupMessage.isEmpty {
-                            Text(vm.backupMessage)
-                                .font(.caption)
-                                .foregroundColor(MimiTheme.okGreen)
-                        }
-
-                        if !vm.backups.isEmpty {
-                            Divider().background(MimiTheme.border)
-                            ForEach(vm.backups.prefix(3), id: \.path) { url in
-                                HStack {
-                                    Text(url.lastPathComponent)
-                                        .font(.caption2)
-                                        .foregroundColor(.white)
-                                    Spacer()
-                                    ShareLink(item: url) {
-                                        Label("导出", systemImage: "square.and.arrow.up")
-                                            .font(.caption2.bold())
+                                        Text(String(format: "%.2f元 · %.1f分", item.price, item.score))
+                                            .font(.caption.monospacedDigit())
                                             .foregroundColor(MimiTheme.accentBlue)
                                     }
+                                    .padding(.vertical, 2)
                                 }
                             }
                         }
+                        .cardStyle()
                     }
-                    .cardStyle()
+                    .buttonStyle(.plain)
 
-                    // 3. 行情源遥测
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("行情源遥测与熔断")
-                            .font(.headline)
-                            .foregroundColor(.white)
-                        Divider().background(MimiTheme.border)
-                        InfoRow(label: "累计请求 / 成功率", value: "\(vm.telemetry.totalRequests) 次 / \(vm.telemetry.successRate)%")
-                        InfoRow(label: "最近来源 / 状态", value: "\(vm.telemetry.lastSource.isEmpty ? "--" : vm.telemetry.lastSource) / \(vm.telemetry.lastStatus)")
-                        InfoRow(label: "冷却熔断源", value: vm.telemetry.blockedSources.isEmpty ? "无" : vm.telemetry.blockedSources.keys.sorted().joined(separator: ", "))
+                    // 4. 模拟账户与持仓盈亏卡片（点击进入模拟交易）
+                    Button {
+                        selectedTab = 3
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("模拟账户资产")
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.textMuted)
+                                Text(String(format: "¥%.2f", vm.paperSummary?.total ?? 10000.0))
+                                    .font(.title3.bold().monospacedDigit())
+                                    .foregroundColor(.white)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text("当前持仓盈亏")
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.textMuted)
+                                let ret = vm.paperSummary?.cumReturnPct ?? 0.0
+                                Text(String(format: "%+.2f%%", ret))
+                                    .font(.title3.bold().monospacedDigit())
+                                    .foregroundColor(MimiTheme.pnlColor(ret))
+                            }
+                        }
+                        .cardStyle()
                     }
-                    .cardStyle()
+                    .buttonStyle(.plain)
 
-                    // 4. 风控与策略参数
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("风控与策略参数（只读）")
-                            .font(.headline)
-                            .foregroundColor(.white)
-                        Divider().background(MimiTheme.border)
-                        InfoRow(label: "初始模拟资金", value: "10,000 元")
-                        InfoRow(label: "单笔计划风险", value: "2%（iOS 正式标准）", valueColor: MimiTheme.accentBlue)
-                        InfoRow(label: "交易规则", value: "A股 T+1 · 100股整数倍 · 禁止真实下单")
-                    }
-                    .cardStyle()
-
-                    // 5. 保留阶段 0 SQLite 测试
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("阶段 0 测试库（独立隔离）")
+                    // 5. DeepSeek AI 模型状态卡片
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("DeepSeek AI 状态")
                                 .font(.subheadline.bold())
                                 .foregroundColor(.white)
-                            Spacer()
-                            Text("共 \(stage0Store.records.count) 条")
+                            Text(vm.deepSeekConfigured ? "已连接（\(vm.deepSeekConfig.model)）" : "未配置 Key · 仅本地量化运行")
                                 .font(.caption)
-                                .foregroundColor(MimiTheme.accentBlue)
+                                .foregroundColor(vm.deepSeekConfigured ? MimiTheme.okGreen : MimiTheme.warnAmber)
                         }
-                        Button {
-                            stage0Store.insertTestRecord()
-                        } label: {
-                            Text("写入 Stage 0 测试记录")
-                                .font(.caption.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(MimiTheme.border)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text("今日 \(vm.deepSeekUsage.calls)/\(vm.deepSeekConfig.dailyCallLimit) 次")
+                                .font(.caption.bold().monospacedDigit())
                                 .foregroundColor(.white)
-                                .cornerRadius(8)
+                            Text(String(format: "估算 ¥%.3f", vm.deepSeekUsage.estimatedCostRMB))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(MimiTheme.textMuted)
                         }
                     }
                     .cardStyle()
@@ -394,49 +259,12 @@ struct SettingsBodyView: View {
                 .padding(16)
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
-    }
-}
-
-private struct AutomationSettingsCard: View {
-    @ObservedObject var auto: MarketAutomationService
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("行情自动化设置")
-                .font(.headline)
-                .foregroundColor(.white)
-            Divider().background(MimiTheme.border)
-
-            Toggle(isOn: $auto.autoRefreshEnabled) {
-                Text("前台自动刷新行情")
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-            }
-            .tint(MimiTheme.accentBlue)
-
-            HStack {
-                Text("刷新间隔")
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                Spacer()
-                Picker("刷新间隔", selection: $auto.refreshIntervalSeconds) {
-                    Text("15 秒").tag(TimeInterval(15))
-                    Text("30 秒").tag(TimeInterval(30))
-                    Text("60 秒").tag(TimeInterval(60))
-                    Text("120 秒").tag(TimeInterval(120))
-                }
-                .pickerStyle(.menu)
-            }
-
-            Text("说明：App 切入后台后由 iOS 16 系统调度后台刷新（不承诺锁屏每30秒唤醒）；断网时保留最后一次有效数据并标明延迟/过期，恢复后自动补齐。")
-                .font(.caption2)
-                .foregroundColor(MimiTheme.textMuted)
+            .navigationBarHidden(true)
         }
-        .cardStyle()
     }
 }
 
-private struct InfoRow: View {
+struct InfoRow: View {
     let label: String
     let value: String
     var valueColor: Color = .white
@@ -454,10 +282,10 @@ private struct InfoRow: View {
     }
 }
 
-private extension View {
+extension View {
     func cardStyle() -> some View {
         self
-            .padding(16)
+            .padding(14)
             .background(MimiTheme.bgCard)
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(MimiTheme.border, lineWidth: 1))
             .cornerRadius(12)
