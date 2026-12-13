@@ -20,10 +20,11 @@ enum MimiTheme {
 }
 
 struct ContentView: View {
-    @StateObject private var vm = AppViewModel()
+    @ObservedObject var vm: AppViewModel
     @StateObject private var stage0Store = Stage0SQLiteStore()
 
-    init() {
+    init(vm: AppViewModel) {
+        self.vm = vm
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
         appearance.backgroundColor = UIColor(red: 22/255, green: 27/255, blue: 34/255, alpha: 1.0)
@@ -33,16 +34,18 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            HomeView(vm: vm)
-                .tabItem {
-                    Label("首页", systemImage: "chart.line.uptrend.xyaxis")
-                }
+            if let auto = vm.automation {
+                HomeView(vm: vm, auto: auto)
+                    .tabItem {
+                        Label("首页", systemImage: "chart.line.uptrend.xyaxis")
+                    }
+            }
 
             PlaceholderModuleView(
                 title: "股票推荐",
                 icon: "sparkles",
                 stageLabel: "Batch B 接入",
-                description: "MimiCore 算法与 Batch A 行情底座已就绪。\n\nBatch B 将接入全市场两阶段扫描、板块热度排名、自动驾驶 A~G 状态机与历史信号追踪。"
+                description: "MimiCore 算法与统一自动行情底座已就绪。\n\nBatch B 将接入全市场两阶段扫描、板块热度排名、自动驾驶 A~G 状态机与历史信号追踪。"
             )
             .tabItem {
                 Label("股票推荐", systemImage: "sparkles")
@@ -68,7 +71,7 @@ struct ContentView: View {
                 Label("交易记录", systemImage: "list.bullet.rectangle")
             }
 
-            SettingsView(vm: vm, stage0Store: stage0Store)
+            SettingsView(vm: vm, auto: vm.automation, stage0Store: stage0Store)
                 .tabItem {
                     Label("设置", systemImage: "gearshape.fill")
                 }
@@ -79,11 +82,28 @@ struct ContentView: View {
 
 private struct HomeView: View {
     @ObservedObject var vm: AppViewModel
+    @ObservedObject var auto: MarketAutomationService
 
     private var appVersion: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
         return "v\(ver) (Build \(build))"
+    }
+
+    private var nextRefreshText: String {
+        guard auto.autoRefreshEnabled else { return "已暂停（手动模式）" }
+        guard let next = auto.nextRefreshAt else { return "准备中" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        return "\(f.string(from: next))（\(auto.nextRefreshCountdown)s）"
+    }
+
+    private var statusBadgeColor: Color {
+        if auto.isOffline || auto.isStaleData || auto.marketStatusLabel == "缺失" {
+            return MimiTheme.warnAmber
+        }
+        return MimiTheme.accentBlue
     }
 
     var body: some View {
@@ -102,37 +122,37 @@ private struct HomeView: View {
                                     .foregroundColor(MimiTheme.accentBlue)
                             }
                             Spacer()
-                            Label("Batch A", systemImage: "externaldrive.fill.badge.checkmark")
+                            Label(auto.autoRefreshEnabled ? "自动监控" : "手动模式", systemImage: "bolt.horizontal.circle.fill")
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(MimiTheme.okGreen.opacity(0.18))
-                                .foregroundColor(MimiTheme.okGreen)
+                                .background((auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.warnAmber).opacity(0.18))
+                                .foregroundColor(auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.warnAmber)
                                 .clipShape(Capsule())
                         }
 
                         Divider().background(MimiTheme.border)
 
-                        InfoRow(label: "当前阶段", value: "Batch A（27表数据库 + 直连行情底座）")
+                        InfoRow(label: "运行阶段", value: auto.phaseNote)
                         InfoRow(label: "模拟账户", value: "10,000 元 · 单笔风险 2%")
                         InfoRow(label: "涨跌配色", value: "A股标准（红涨绿跌）", valueColor: MimiTheme.stockUp)
                     }
                     .cardStyle()
 
-                    // 2. 大盘指数直连卡片（真实联网，不伪造数据）
+                    // 2. 大盘指数自动行情卡片
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("大盘指数直连")
+                            Text("大盘指数（统一行情托管）")
                                 .font(.headline)
                                 .foregroundColor(.white)
                             Spacer()
                             Button {
-                                Task { await vm.refreshMarket() }
+                                Task { await vm.manualRefreshMarket() }
                             } label: {
-                                if vm.isLoadingMarket {
+                                if auto.isRefreshing {
                                     ProgressView().scaleEffect(0.8)
                                 } else {
-                                    Label("刷新行情", systemImage: "arrow.clockwise")
+                                    Label("立即刷新", systemImage: "arrow.clockwise")
                                         .font(.caption.bold())
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
@@ -141,29 +161,29 @@ private struct HomeView: View {
                                         .cornerRadius(6)
                                 }
                             }
-                            .disabled(vm.isLoadingMarket)
+                            .disabled(auto.isRefreshing)
                         }
 
-                        InfoRow(label: "数据来源", value: vm.marketSource)
-                        InfoRow(label: "数据状态", value: "\(vm.marketStatusLabel)（\(vm.marketRespMs)ms）",
-                                valueColor: vm.marketStatusLabel == "缺失" ? MimiTheme.warnAmber : MimiTheme.accentBlue)
-                        InfoRow(label: "更新时间", value: vm.marketUpdatedAt)
+                        InfoRow(label: "数据来源", value: auto.marketSource)
+                        InfoRow(label: "行情状态", value: "\(auto.marketStatusLabel)（\(auto.respMs)ms）", valueColor: statusBadgeColor)
+                        InfoRow(label: "最后更新", value: auto.lastUpdatedAt)
+                        InfoRow(label: "下次刷新", value: nextRefreshText, valueColor: auto.autoRefreshEnabled ? MimiTheme.okGreen : MimiTheme.textMuted)
 
-                        if !vm.marketError.isEmpty {
-                            Text("异常提示：\(vm.marketError)")
+                        if !auto.lastError.isEmpty {
+                            Text("提示：\(auto.lastError)")
                                 .font(.caption)
                                 .foregroundColor(MimiTheme.warnAmber)
                         }
 
                         Divider().background(MimiTheme.border)
 
-                        if vm.indices.isEmpty {
-                            Text("尚未拉取大盘数据，点击右上角「刷新行情」直接从手机联网获取（东财/新浪备用）。")
+                        if auto.indices.isEmpty {
+                            Text("正在自动检查或等待网络响应，绝不展示虚假行情。")
                                 .font(.footnote)
                                 .foregroundColor(MimiTheme.textMuted)
                         } else {
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                ForEach(vm.indices) { idx in
+                                ForEach(auto.indices) { idx in
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(idx.name)
                                             .font(.caption)
@@ -264,13 +284,19 @@ private struct PlaceholderModuleView: View {
 
 private struct SettingsView: View {
     @ObservedObject var vm: AppViewModel
+    var auto: MarketAutomationService?
     @ObservedObject var stage0Store: Stage0SQLiteStore
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // 1. 27 张 SQLite 表与备份管理
+                    // 1. 行情自动化设置
+                    if let auto {
+                        AutomationSettingsCard(auto: auto)
+                    }
+
+                    // 2. 27 张 SQLite 表与备份管理
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("本地数据库与备份（mimi.db）")
@@ -332,7 +358,7 @@ private struct SettingsView: View {
                     }
                     .cardStyle()
 
-                    // 2. 行情源遥测
+                    // 3. 行情源遥测
                     VStack(alignment: .leading, spacing: 8) {
                         Text("行情源遥测与熔断")
                             .font(.headline)
@@ -344,7 +370,7 @@ private struct SettingsView: View {
                     }
                     .cardStyle()
 
-                    // 3. 风控与策略参数
+                    // 4. 风控与策略参数
                     VStack(alignment: .leading, spacing: 8) {
                         Text("风控与策略参数（只读）")
                             .font(.headline)
@@ -356,7 +382,7 @@ private struct SettingsView: View {
                     }
                     .cardStyle()
 
-                    // 4. 保留阶段 0 SQLite 测试
+                    // 5. 保留阶段 0 SQLite 测试
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("阶段 0 测试库（独立隔离）")
@@ -387,6 +413,45 @@ private struct SettingsView: View {
             .navigationTitle("设置与数据")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+}
+
+private struct AutomationSettingsCard: View {
+    @ObservedObject var auto: MarketAutomationService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("行情自动化设置")
+                .font(.headline)
+                .foregroundColor(.white)
+            Divider().background(MimiTheme.border)
+
+            Toggle(isOn: $auto.autoRefreshEnabled) {
+                Text("前台自动刷新行情")
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+            }
+            .tint(MimiTheme.accentBlue)
+
+            HStack {
+                Text("刷新间隔")
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                Spacer()
+                Picker("刷新间隔", selection: $auto.refreshIntervalSeconds) {
+                    Text("15 秒").tag(TimeInterval(15))
+                    Text("30 秒").tag(TimeInterval(30))
+                    Text("60 秒").tag(TimeInterval(60))
+                    Text("120 秒").tag(TimeInterval(120))
+                }
+                .pickerStyle(.menu)
+            }
+
+            Text("说明：App 切入后台后由 iOS 16 系统调度后台刷新（不承诺锁屏每30秒唤醒）；断网时保留最后一次有效数据并标明延迟/过期，恢复后自动补齐。")
+                .font(.caption2)
+                .foregroundColor(MimiTheme.textMuted)
+        }
+        .cardStyle()
     }
 }
 

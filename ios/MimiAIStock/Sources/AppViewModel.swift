@@ -6,16 +6,9 @@ final class AppViewModel: ObservableObject {
     let db: MimiDatabase?
     let repo: MarketRepository?
     let healthService: HealthCheckService?
+    let automation: MarketAutomationService?
 
     @Published var initError: String = ""
-    @Published var indices: [IndexQuote] = []
-    @Published var marketSource: String = "未请求"
-    @Published var marketStatusLabel: String = "未加载"
-    @Published var marketUpdatedAt: String = "--"
-    @Published var marketRespMs: Int = 0
-    @Published var marketError: String = ""
-    @Published var isLoadingMarket: Bool = false
-
     @Published var healthItems: [HealthCheckItem] = []
     @Published var tableCounts: [(name: String, count: Int)] = []
     @Published var backups: [URL] = []
@@ -27,14 +20,17 @@ final class AppViewModel: ObservableObject {
             let database = try MimiDatabase()
             let repository = MarketRepository(db: database)
             let checker = HealthCheckService(db: database, repo: repository)
+            let autoService = MarketAutomationService(repo: repository)
             self.db = database
             self.repo = repository
             self.healthService = checker
+            self.automation = autoService
             refreshLocalDiagnostics()
         } catch {
             self.db = nil
             self.repo = nil
             self.healthService = nil
+            self.automation = nil
             self.initError = error.localizedDescription
         }
     }
@@ -52,26 +48,9 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func refreshMarket() async {
-        guard let repo, let healthService else { return }
-        isLoadingMarket = true
-        defer { isLoadingMarket = false }
-
-        let res = await repo.indexSpot(ttl: 0)
-        if res.ok {
-            indices = res.items
-            marketSource = res.source
-            marketStatusLabel = res.statusLabel
-            marketUpdatedAt = res.recvTime
-            marketRespMs = res.respMs
-            marketError = ""
-        } else {
-            marketSource = res.source
-            marketStatusLabel = "缺失"
-            marketUpdatedAt = res.recvTime
-            marketError = res.error
-        }
-
+    func manualRefreshMarket() async {
+        guard let automation, let healthService else { return }
+        await automation.refreshNow(force: true)
         let netItem = await healthService.checkMarketConnectivity()
         var local = healthService.runLocalChecks()
         local.append(netItem)

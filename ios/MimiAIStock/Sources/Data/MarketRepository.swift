@@ -6,6 +6,7 @@ public final class MarketRepository {
     public let provider: MarketDataProvider
 
     private var cachedIndexSpot: (ts: Date, result: DataResult<IndexQuote>)?
+    private var inFlightIndexTask: Task<DataResult<IndexQuote>, Never>?
     private var calendarSet: Set<String> = []
     public private(set) var calendarIsFallback: Bool = false
     private let lock = NSLock()
@@ -86,15 +87,48 @@ public final class MarketRepository {
         return prevTradingDay(from: now)
     }
 
+    public func lastIndexFetchDate() -> Date? {
+        lock.withLock { cachedIndexSpot?.ts }
+    }
+
+    public func isIndexFresh(ttl: TimeInterval) -> Bool {
+        guard let ts = lastIndexFetchDate() else { return false }
+        return Date().timeIntervalSince(ts) <= ttl
+    }
+
+    public func hasCompletedPostCloseSync(for tradeDate: String) -> Bool {
+        (try? db.getKV("last_post_close_sync_date")) == tradeDate
+    }
+
+    public func markPostCloseSyncCompleted(for tradeDate: String) {
+        try? db.setKV("last_post_close_sync_date", value: tradeDate)
+    }
+
+    public func hasPreOpenDataReady() -> Bool {
+        let countRows = (try? db.query("SELECT COUNT(*) AS cnt FROM stock_list")) ?? []
+        let cnt = (countRows.first?["cnt"] as? Int64) ?? 0
+        return cnt > 0 || !calendarIsFallback
+    }
+
     public func indexSpot(ttl: TimeInterval = 20) async -> DataResult<IndexQuote> {
         if let cached = lock.withLock({ cachedIndexSpot }), Date().timeIntervalSince(cached.ts) <= ttl {
             return cached.result
         }
-        let res = await provider.indexSpot(isTradingDay: isTradingDay())
-        if res.ok {
-            lock.withLock { cachedIndexSpot = (Date(), res) }
+        // 并发去重：若已有请求在进行中，复用同一个 Task，避免切换页面重复请求
+        if let existing = lock.withLock({ inFlightIndexTask }) {
+            return await existing.value
         }
-        return res
+
+        let task = Task<DataResult<IndexQuote>, Never> {
+            let res = await self.provider.indexSpot(isTradingDay: self.isTradingDay())
+            if res.ok {
+                self.lock.withLock { self.cachedIndexSpot = (Date(), res) }
+            }
+            self.lock.withLock { self.inFlightIndexTask = nil }
+            return res
+        }
+        lock.withLock { inFlightIndexTask = task }
+        return await task.value
     }
 
     /// 获取个股历史日线并缓存至 SQLite `daily_bars`
