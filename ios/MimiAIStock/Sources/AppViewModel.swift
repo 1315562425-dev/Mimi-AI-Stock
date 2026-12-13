@@ -9,6 +9,8 @@ final class AppViewModel: ObservableObject {
     let automation: MarketAutomationService?
     let screenerService: FullMarketScreenerService?
     let signalTracker: SignalTrackerService?
+    let paperEngine: PaperTradingEngine?
+    let positionAdvisor: PositionAdvisorService?
 
     @Published var initError: String = ""
     @Published var healthItems: [HealthCheckItem] = []
@@ -27,6 +29,22 @@ final class AppViewModel: ObservableObject {
     @Published var hotSectors: [ScoredSector] = []
     @Published var signalHistory: [SignalHistoryRecord] = []
 
+    // Batch C 状态
+    @Published var paperSummary: PaperAccountSummary? = nil
+    @Published var paperPositions: [PaperPosition] = []
+    @Published var paperTrades: [PaperTradeRecord] = []
+    @Published var equityCurve: [EquityPoint] = []
+    @Published var paperActionMessage: String = ""
+    @Published var userHoldings: [UserHoldingRecord] = []
+    @Published var userActions: [UserTradeActionRecord] = []
+
+    var todayString: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        return f.string(from: Date())
+    }
+
     init() {
         do {
             let database = try MimiDatabase()
@@ -35,14 +53,19 @@ final class AppViewModel: ObservableObject {
             let autoService = MarketAutomationService(repo: repository)
             let screener = FullMarketScreenerService(repo: repository, db: database)
             let tracker = SignalTrackerService(repo: repository, db: database)
+            let paper = PaperTradingEngine(db: database)
+            let advisor = PositionAdvisorService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
             self.automation = autoService
             self.screenerService = screener
             self.signalTracker = tracker
+            self.paperEngine = paper
+            self.positionAdvisor = advisor
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
+            refreshBatchCState()
         } catch {
             self.db = nil
             self.repo = nil
@@ -50,6 +73,8 @@ final class AppViewModel: ObservableObject {
             self.automation = nil
             self.screenerService = nil
             self.signalTracker = nil
+            self.paperEngine = nil
+            self.positionAdvisor = nil
             self.initError = error.localizedDescription
         }
     }
@@ -124,6 +149,77 @@ final class AppViewModel: ObservableObject {
         let (updated, missing) = await signalTracker.trackPendingSignals()
         signalHistory = signalTracker.queryHistory()
         screenProgressText = "信号追踪完成：更新 \(updated) 条，缺失 \(missing) 条"
+        refreshLocalDiagnostics()
+    }
+
+    // MARK: - Batch C: 模拟交易与个人持仓顾问
+    func refreshBatchCState() {
+        if let paperEngine {
+            paperSummary = paperEngine.summary()
+            paperPositions = paperEngine.listPositions()
+            paperTrades = paperEngine.listTrades()
+            equityCurve = paperEngine.listEquityCurve()
+        }
+        if let positionAdvisor {
+            userHoldings = positionAdvisor.listHoldings()
+            userActions = positionAdvisor.listActions()
+        }
+    }
+
+    func submitPaperBuy(code: String, name: String, price: Double) {
+        guard let paperEngine else { return }
+        let sl = MarketRules.roundPrice(price * 0.95)
+        let tp = MarketRules.roundPrice(price * 1.10)
+        let res = paperEngine.submitBuy(
+            code: code, name: name, price: price, prevClose: price, volume: 1_000_000,
+            stopLoss: sl, takeProfit: tp, tradeDate: todayString
+        )
+        paperActionMessage = res.message
+        _ = paperEngine.recordEquitySnapshot(date: todayString)
+        refreshBatchCState()
+        refreshLocalDiagnostics()
+    }
+
+    func submitPaperSell(code: String, price: Double) {
+        guard let paperEngine else { return }
+        let res = paperEngine.submitSell(
+            code: code, price: price, prevClose: price, volume: 1_000_000, tradeDate: todayString
+        )
+        paperActionMessage = res.message
+        _ = paperEngine.recordEquitySnapshot(date: todayString)
+        refreshBatchCState()
+        refreshLocalDiagnostics()
+    }
+
+    func rollPaperTradingDay() {
+        guard let paperEngine else { return }
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        paperEngine.rollTradingDay(currentDate: f.string(from: tomorrow))
+        paperActionMessage = "已推进 T+1 交易日，昨日买入持仓已解锁可卖"
+        refreshBatchCState()
+    }
+
+    func resetPaperAccount() {
+        guard let paperEngine else { return }
+        try? paperEngine.resetAccount()
+        paperActionMessage = "模拟账户已重置为 10,000 元（重置前已自动备份）"
+        refreshBatchCState()
+        refreshLocalDiagnostics()
+    }
+
+    func addUserHolding(code: String, name: String, price: Double, qty: Int, notes: String) {
+        guard let positionAdvisor else { return }
+        _ = positionAdvisor.addHolding(code: code, name: name, buyPrice: price, qty: qty, buyDate: todayString, notes: notes)
+        refreshBatchCState()
+        refreshLocalDiagnostics()
+    }
+
+    func recordHoldingAction(holdingId: Int64, actionType: String, price: Double, qty: Int) {
+        guard let positionAdvisor else { return }
+        _ = positionAdvisor.recordAction(holdingId: holdingId, actionType: actionType, price: price, qty: qty, tradeDate: todayString)
+        refreshBatchCState()
         refreshLocalDiagnostics()
     }
 }

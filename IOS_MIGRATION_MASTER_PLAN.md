@@ -26,11 +26,11 @@
 - [x] UI：`StockScreenerView.swift`（精选推荐 / 热点板块 / 历史信号）
 - [x] 对照测试：`MimiBatchBTests.swift`（板块评分、A~G 状态机、信号追踪幂等性）
 
-### Batch C：10,000 元 T+1 模拟账户 / 个人持仓顾问（待开始）
-- [ ] `PaperTradingEngine.swift`：10,000 元初始化/重置、买单冻结/成交/撤单、T+1（`avail_qty`）、100 股整数倍、双边税费滑点、防重复持仓、市值重估与资金曲线 `equity_curve`
-- [ ] `PositionAdvisorService.swift`：个人持仓录入（手动 + iOS `Vision` 离线 OCR 截图识别）、加减仓/止盈止损操作记录（`user_holdings` + `user_trade_actions`，与信号/模拟表严格分离）、7 要素操作建议
-- [ ] UI：「我的持仓」完整页面 & 「交易记录」完整页面（含 Swift Charts 收益曲线）
-- [ ] 对照测试：T+1、涨跌停拒买/拒卖、税费、2% 仓位、三轨隔离单元测试
+### Batch C：10,000 元 T+1 模拟账户 / 个人持仓顾问（已完成）
+- [x] `PaperTradingEngine.swift`：10,000 元初始化/重置、买单冻结/成交、T+1（`avail_qty`）、100 股整数倍、双边税费滑点、防重复持仓、市值重估与资金曲线 `equity_curve`
+- [x] `PositionAdvisorService.swift`：个人持仓录入（手动 + iOS `Vision` 离线 OCR 截图识别）、加减仓/止盈止损操作记录（`user_holdings` + `user_trade_actions`，与信号/模拟表严格分离）、7 要素操作建议
+- [x] UI：`MyHoldingsView.swift` & `PaperTradingView.swift`（含 Swift Charts 收益曲线）
+- [x] 对照测试：`MimiBatchCTests.swift`（T+1、涨跌停拒买/拒卖、税费、2% 仓位、三轨隔离）
 
 ### Batch D：盘中监控 / 龙虎榜 / 一年回测 / ABC 对比 / 评估复盘 / 规则 AI（待开始）
 - [ ] `IntradayMonitorService.swift`：交易时段（含集合竞价/模拟演练）异动扫描、本地通知提醒、落库 `intraday_alerts`

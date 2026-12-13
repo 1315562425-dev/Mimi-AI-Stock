@@ -46,25 +46,15 @@ struct ContentView: View {
                     Label("股票推荐", systemImage: "sparkles")
                 }
 
-            PlaceholderModuleView(
-                title: "我的持仓",
-                icon: "briefcase.fill",
-                stageLabel: "Batch C 接入",
-                description: "个人实盘持仓记录与「我的持仓顾问」（含离线 OCR 截图识别）将在 Batch C 接入，与历史信号严格隔离。"
-            )
-            .tabItem {
-                Label("我的持仓", systemImage: "briefcase.fill")
-            }
+            MyHoldingsView(vm: vm)
+                .tabItem {
+                    Label("我的持仓", systemImage: "briefcase.fill")
+                }
 
-            PlaceholderModuleView(
-                title: "交易记录",
-                icon: "list.bullet.rectangle",
-                stageLabel: "Batch C 接入",
-                description: "10,000 元模拟账户、T+1 持仓管理、资金流水与收益曲线将在 Batch C 接入。"
-            )
-            .tabItem {
-                Label("交易记录", systemImage: "list.bullet.rectangle")
-            }
+            PaperTradingView(vm: vm)
+                .tabItem {
+                    Label("交易记录", systemImage: "list.bullet.rectangle")
+                }
 
             SettingsView(vm: vm, auto: vm.automation, stage0Store: stage0Store)
                 .tabItem {
