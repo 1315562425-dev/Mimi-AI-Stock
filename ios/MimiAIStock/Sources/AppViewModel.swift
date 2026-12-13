@@ -15,6 +15,7 @@ final class AppViewModel: ObservableObject {
     let lhbService: LHBAnalyzerService?
     let reviewService: DailyReviewService?
     let deepSeek: DeepSeekService?
+    let alertService: SmartAlertService?
 
     @Published var initError: String = ""
     @Published var healthItems: [HealthCheckItem] = []
@@ -67,6 +68,19 @@ final class AppViewModel: ObservableObject {
     @Published var holdingAIResults: [Int64: String] = [:]
     @Published var dailyReviewAI: String = ""
 
+    // 六阶段新增状态
+    @Published var smartTradePlans: [String: SmartTradePlan] = [:]
+    @Published var holdingSmartReports: [HoldingSmartReport] = []
+    @Published var combatEvalReport: CombatEvaluationReport? = nil
+    @Published var selfEvalReport: SelfEvaluationReport? = nil
+    @Published var experimentalStrategies: [ExperimentalStrategyRecord] = []
+    @Published var isRunningExperiment: Bool = false
+    @Published var alertRules: [PriceAlertRule] = []
+    @Published var alertHistory: [PriceAlertHistoryRecord] = []
+    @Published var alertPermissionStatus: String = "未检测"
+    @Published var alertStatusMessage: String = ""
+    @Published var hasTodayReview: Bool = false
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -88,6 +102,7 @@ final class AppViewModel: ObservableObject {
             let lhb = LHBAnalyzerService(db: database)
             let review = DailyReviewService(db: database, repo: repository, paper: paper)
             let ds = DeepSeekService(db: database)
+            let alerts = SmartAlertService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -100,11 +115,14 @@ final class AppViewModel: ObservableObject {
             self.lhbService = lhb
             self.reviewService = review
             self.deepSeek = ds
+            self.alertService = alerts
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
+            _ = review.checkAndCatchUp()
             refreshBatchCState()
             refreshBatchDState()
             refreshDeepSeekState()
+            refreshAlertsState()
         } catch {
             self.db = nil
             self.repo = nil
@@ -118,6 +136,7 @@ final class AppViewModel: ObservableObject {
             self.lhbService = nil
             self.reviewService = nil
             self.deepSeek = nil
+            self.alertService = nil
             self.initError = error.localizedDescription
         }
     }
@@ -178,6 +197,25 @@ final class AppViewModel: ObservableObject {
         formalPicks = Array(outcome.watchlist.filter { $0.score >= 80.0 }.prefix(5))
         backupPicks = outcome.watchlist.filter { $0.score >= 75.0 && $0.score < 80.0 }
         screeningDiagnostics = outcome.diagnostics
+
+        // 阶段一：为所有候选生成完整智能交易计划（严格 2% 风险 / 100 股整数倍）
+        let cash = paperSummary?.cash ?? 10000.0
+        let totalEq = paperSummary?.total ?? 10000.0
+        var newPlans: [String: SmartTradePlan] = [:]
+        for c in outcome.candidates {
+            newPlans[c.code] = SmartTradePlanBuilder.build(
+                candidate: c,
+                aiAnalysis: stockAIResults[c.code],
+                availCash: cash,
+                totalEquity: totalEq,
+                marketAllow: outcome.regime.allowTrade,
+                isDataFresh: outcome.dataType == "realtime" || !outcome.candidates.isEmpty,
+                dataTime: outcome.tradeDate,
+                dataStatus: outcome.dataType == "realtime" ? "实时" : "收盘/延迟"
+            )
+        }
+        smartTradePlans = newPlans
+
         watchlistMessage = outcome.watchlistMessage.isEmpty ? outcome.error : outcome.watchlistMessage
         if outcome.error.isEmpty {
             screenerStatusText = "扫描 \(outcome.scannedCount) 只 · 初筛 \(outcome.stage1Count) 只 · 正式精选 \(formalPicks.count) 只 · \(outcome.source)"
@@ -191,6 +229,13 @@ final class AppViewModel: ObservableObject {
                 for item in formalPicks {
                     let res = await ds.analyzeCandidate(item, tradeDate: outcome.tradeDate, marketAdvice: outcome.regime.advice, forceRefresh: false)
                     stockAIResults[item.code] = res
+                    if let c = outcome.candidates.first(where: { $0.code == item.code }) {
+                        smartTradePlans[item.code] = SmartTradePlanBuilder.build(
+                            candidate: c, aiAnalysis: res, availCash: cash, totalEquity: totalEq,
+                            marketAllow: outcome.regime.allowTrade, isDataFresh: true, dataTime: outcome.tradeDate,
+                            dataStatus: outcome.dataType == "realtime" ? "实时" : "收盘/延迟"
+                        )
+                    }
                 }
                 refreshDeepSeekState()
                 screenProgressText = "选股与 DeepSeek 分析完成（正式精选 \(formalPicks.count) 只）"
@@ -220,6 +265,9 @@ final class AppViewModel: ObservableObject {
         if let positionAdvisor {
             userHoldings = positionAdvisor.listHoldings()
             userActions = positionAdvisor.listActions()
+            holdingSmartReports = userHoldings.map { h in
+                HoldingSmartManager.evaluate(holding: h, currentPrice: h.costPrice, currentDate: todayString)
+            }
         }
     }
 
@@ -290,9 +338,15 @@ final class AppViewModel: ObservableObject {
         }
         if let reviewService {
             dailyReviewMarkdown = reviewService.latestReport() ?? ""
+            hasTodayReview = reviewService.hasReview(for: todayString)
         }
         if let paperSummary {
             evalReport = StrategyEvaluator.evaluate(signals: signalHistory, paperSummary: paperSummary)
+        }
+        combatEvalReport = CombatEvaluator.evaluate(signals: signalHistory)
+        selfEvalReport = ModelSelfEvaluator.evaluate(signals: signalHistory)
+        if let db {
+            experimentalStrategies = ModelSelfEvaluator.listExperiments(db: db)
         }
     }
 
@@ -333,10 +387,77 @@ final class AppViewModel: ObservableObject {
 
     func generateDailyReview() {
         guard let reviewService else { return }
-        dailyReviewMarkdown = reviewService.generate()
+        dailyReviewMarkdown = reviewService.generate(regime: lastRegime)
         refreshBatchCState()
         refreshBatchDState()
         refreshLocalDiagnostics()
+    }
+
+    func generateDailyReviewWithAutoDeepSeek() async {
+        guard let reviewService, let ds = deepSeek else { return }
+        let md = reviewService.generate(regime: lastRegime)
+        dailyReviewMarkdown = md
+        let res = await reviewService.autoSummarizeWithDeepSeekIfNeeded(tradeDate: todayString, markdown: md, deepSeek: ds)
+        if !res.text.isEmpty {
+            dailyReviewAI = res.text
+        }
+        refreshBatchDState()
+        refreshDeepSeekState()
+    }
+
+    // MARK: - 阶段五：智能价格提醒
+    func refreshAlertsState() {
+        guard let alertService else { return }
+        alertRules = alertService.listRules()
+        alertHistory = alertService.listHistory()
+        Task {
+            alertPermissionStatus = await alertService.permissionStatus()
+        }
+    }
+
+    func requestNotificationPermission() async {
+        guard let alertService else { return }
+        _ = await alertService.requestPermission()
+        alertPermissionStatus = await alertService.permissionStatus()
+    }
+
+    func addPriceAlert(code: String, name: String, type: SmartAlertType, targetPrice: Double, note: String = "") {
+        guard let alertService else { return }
+        let res = alertService.addRule(code: code, name: name, alertType: type, targetPrice: targetPrice, conditionNote: note)
+        alertStatusMessage = res.message
+        refreshAlertsState()
+    }
+
+    func togglePauseAlert(id: Int64) {
+        alertService?.togglePause(id: id)
+        refreshAlertsState()
+    }
+
+    func deleteAlert(id: Int64) {
+        alertService?.deleteRule(id: id)
+        refreshAlertsState()
+    }
+
+    // MARK: - 阶段六：独立参数实验（样本外验证，绝不修改正式算法）
+    func runOutOfSampleExperiment(name: String, minScore: Double, stopLossPct: Double, takeProfitRR: Double, maxHoldDays: Int) async {
+        guard let repo, let db else { return }
+        isRunningExperiment = true
+        defer { isRunningExperiment = false }
+
+        let sampleCodes = [("000001", "平安银行"), ("600519", "贵州茅台"), ("300750", "宁德时代"), ("600036", "招商银行"), ("002594", "比亚迪")]
+        var universe: [StockInput] = []
+        for (c, n) in sampleCodes {
+            let (bars, _, _) = await repo.getHist(code: c, days: 250)
+            if bars.count >= 45 {
+                universe.append(StockInput(code: c, name: n, bars: bars))
+            }
+        }
+        _ = ModelSelfEvaluator.runOutOfSampleExperiment(
+            db: db, universe: universe, name: name,
+            minScore: minScore, stopLossPct: stopLossPct,
+            takeProfitRR: takeProfitRR, maxHoldDays: maxHoldDays
+        )
+        experimentalStrategies = ModelSelfEvaluator.listExperiments(db: db)
     }
 
     // MARK: - DeepSeek API 管理、按需分析与费用统计

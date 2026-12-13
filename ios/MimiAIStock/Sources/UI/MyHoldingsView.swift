@@ -48,19 +48,16 @@ struct MyHoldingsView: View {
                     }
                     .cardStyle()
 
-                    if vm.userHoldings.isEmpty {
+                    if vm.holdingSmartReports.isEmpty {
                         Text("暂无持仓记录，点击右上角「录入持仓」或通过截图离线识别录入。")
                             .font(.footnote)
                             .foregroundColor(MimiTheme.textMuted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .cardStyle()
                     } else {
-                        ForEach(vm.userHoldings) { h in
-                            let curPrice = h.costPrice
-                            let diag = PositionAdvisorService.diagnose(holding: h, currentPrice: curPrice, currentDate: vm.todayString)
-                            let pnlAmt = (curPrice - h.costPrice) * Double(h.qty)
-                            let pnlPct = h.costPrice > 0 ? (curPrice - h.costPrice) / h.costPrice * 100.0 : 0.0
-
+                        ForEach(vm.holdingSmartReports) { rep in
+                            let h = rep.holding
+                            let diag = rep.localDiagnosis
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Text("\(h.name) \(h.code)")
@@ -69,7 +66,7 @@ struct MyHoldingsView: View {
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
                                     Spacer()
-                                    Text(diag.actionLabel)
+                                    Text(rep.status.rawValue)
                                         .font(.caption.bold())
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -78,11 +75,11 @@ struct MyHoldingsView: View {
                                         .cornerRadius(6)
                                 }
 
-                                // 数量、成本、现价、盈亏
+                                // 数量、可卖、成本、现价、盈亏、天数、预计风险
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("持仓 \(h.qty) 股")
-                                        Text("成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", curPrice))")
+                                        Text("持仓 \(h.qty)股 · 可卖 \(rep.availQty)股 · \(rep.holdDays)天")
+                                        Text("成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", rep.currentPrice))")
                                     }
                                     .font(.caption.monospacedDigit())
                                     .foregroundColor(MimiTheme.textMuted)
@@ -90,14 +87,15 @@ struct MyHoldingsView: View {
                                     Spacer()
 
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        Text(String(format: "%+.2f 元", pnlAmt))
-                                        Text(String(format: "%+.2f%%", pnlPct))
+                                        Text(String(format: "%+.2f 元 (%+.2f%%)", rep.floatingPnl, rep.floatingPnlPct))
+                                            .foregroundColor(MimiTheme.pnlColor(rep.floatingPnl))
+                                        Text(String(format: "风险敞口 ¥%.0f", rep.estimatedRiskAmount))
+                                            .foregroundColor(MimiTheme.warnAmber)
                                     }
                                     .font(.caption.bold().monospacedDigit())
-                                    .foregroundColor(MimiTheme.pnlColor(pnlAmt))
                                 }
 
-                                // 止损止盈与下一步建议
+                                // 止损止盈与次日操作计划
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
                                         Text("止损：\(String(format: "%.2f", h.stopLoss))")
@@ -114,7 +112,7 @@ struct MyHoldingsView: View {
                                     Text("持仓诊断：\(diag.conclusion)")
                                         .font(.caption)
                                         .foregroundColor(MimiTheme.okGreen)
-                                    Text("下一步：\(diag.nextStep)")
+                                    Text("次日计划：\(rep.nextDayPlan)")
                                         .font(.caption2)
                                         .foregroundColor(MimiTheme.textMuted)
                                 }
@@ -136,7 +134,7 @@ struct MyHoldingsView: View {
                                     Button {
                                         pendingDiagHolding = h
                                         pendingDiagLocal = diag
-                                        pendingDiagPreview = DeepSeekService.buildHoldingPromptPreview(holding: h, currentPrice: curPrice, diag: diag)
+                                        pendingDiagPreview = DeepSeekService.buildHoldingPromptPreview(holding: h, currentPrice: rep.currentPrice, diag: diag)
                                     } label: {
                                         if vm.analyzingCodes.contains(h.code) {
                                             ProgressView().scaleEffect(0.75)
@@ -151,16 +149,25 @@ struct MyHoldingsView: View {
                                     .cornerRadius(6)
                                     .disabled(vm.analyzingCodes.contains(h.code))
 
+                                    Button("设止损提醒") {
+                                        vm.addPriceAlert(code: h.code, name: h.name, type: .hitStopLoss, targetPrice: h.stopLoss, note: "持仓止损监控")
+                                    }
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8).padding(.vertical, 6)
+                                    .background(MimiTheme.border)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(6)
+
                                     Spacer()
 
-                                    Button("止盈卖出") {
+                                    Button("止盈") {
                                         vm.recordHoldingAction(holdingId: h.id, actionType: "take_profit", price: h.takeProfit1, qty: h.qty)
                                     }
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 8).padding(.vertical, 6)
                                     .background(MimiTheme.stockUp.opacity(0.2)).foregroundColor(MimiTheme.stockUp).cornerRadius(6)
 
-                                    Button("止损清仓") {
+                                    Button("止损") {
                                         vm.recordHoldingAction(holdingId: h.id, actionType: "stop_loss", price: h.stopLoss, qty: h.qty)
                                     }
                                     .font(.caption2.bold())

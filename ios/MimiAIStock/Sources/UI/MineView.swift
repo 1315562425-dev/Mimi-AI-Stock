@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct MineView: View {
@@ -18,13 +19,31 @@ struct MineView: View {
                     NavigationLink {
                         SignalEvalSubView(vm: vm)
                     } label: {
-                        Label("AI 实战评估与历史信号", systemImage: "scope")
+                        Label("策略实战评估中心", systemImage: "scope")
                     }
 
                     NavigationLink {
                         DailyReviewSubView(vm: vm)
                     } label: {
-                        Label("每日交易复盘", systemImage: "doc.text.magnifyingglass")
+                        Label("每日自动复盘", systemImage: "doc.text.magnifyingglass")
+                    }
+
+                    NavigationLink {
+                        PriceAlertsSubView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("智能价格提醒", systemImage: "bell.badge.fill")
+                            Spacer()
+                            Text("\(vm.alertRules.count) 条")
+                                .font(.caption)
+                                .foregroundColor(MimiTheme.accentBlue)
+                        }
+                    }
+
+                    NavigationLink {
+                        ModelSelfEvalSubView(vm: vm)
+                    } label: {
+                        Label("模型自我评估与实验", systemImage: "cpu")
                     }
                 }
                 .listRowBackground(MimiTheme.bgCard)
@@ -307,7 +326,7 @@ private struct BacktestSubView: View {
     }
 }
 
-// MARK: - 3. AI 实战评估与历史信号
+// MARK: - 3. 策略实战评估中心（多周期、评分区间、策略风格、收益曲线、历史信号）
 
 private struct SignalEvalSubView: View {
     @ObservedObject var vm: AppViewModel
@@ -315,12 +334,84 @@ private struct SignalEvalSubView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let c = vm.combatEvalReport {
+                    // 收益曲线
+                    if !c.cumulativeNetCurve.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("信号累计净收益曲线（扣 0.25% 成本）")
+                                .font(.subheadline.bold()).foregroundColor(.white)
+                            Chart(Array(c.cumulativeNetCurve.enumerated()), id: \.offset) { idx, val in
+                                LineMark(x: .value("样本", idx + 1), y: .value("净收益%", val))
+                                    .foregroundStyle(MimiTheme.stockUp)
+                            }
+                            .frame(height: 150)
+                        }
+                        .cardStyle()
+                    }
+
+                    // T+1 / T+3 / T+5 统计
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("多周期真实统计（未结算不统计 · 无未来数据）")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        Divider().background(MimiTheme.border)
+                        ForEach([c.horizon1d, c.horizon3d, c.horizon5d], id: \.horizonLabel) { h in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("\(h.horizonLabel) · \(h.sampleCount)笔")
+                                        .font(.caption.bold()).foregroundColor(.white)
+                                    Spacer()
+                                    Text(String(format: "胜率 %.1f%% · 净均 %+.2f%%", h.winRatePct, h.avgNetRetPct))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundColor(MimiTheme.pnlColor(h.avgNetRetPct))
+                                }
+                                Text(String(format: "均盈 %+.2f%% | 均亏 %+.2f%% | 盈亏比 %.2f | 回撤 %.2f%% | 连亏 %d · %@",
+                                            h.avgWinPct, h.avgLossPct, h.profitFactor, h.maxDrawdownPct, h.maxConsecLosses, h.sampleWarning))
+                                    .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                    .cardStyle()
+
+                    // 评分区间对比（80~84 / 85~89 / 90+）
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("评分区间真实表现")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        ForEach(c.scoreBuckets) { b in
+                            HStack {
+                                Text(b.bucketLabel).font(.caption.bold()).foregroundColor(.white)
+                                Spacer()
+                                Text("样本 \(b.sampleCount) · 胜率 \(String(format: "%.1f%%", b.winRatePct)) · 净均 \(String(format: "%+.2f%%", b.avgNetRetPct))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(MimiTheme.pnlColor(b.avgNetRetPct))
+                            }
+                        }
+                    }
+                    .cardStyle()
+
+                    // 策略风格对比
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("不同策略风格表现")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        ForEach(c.strategyStyles) { st in
+                            HStack {
+                                Text(st.styleName).font(.caption.bold()).foregroundColor(.white)
+                                Spacer()
+                                Text("样本 \(st.sampleCount) · 胜率 \(String(format: "%.1f%%", st.winRatePct)) · 净均 \(String(format: "%+.2f%%", st.avgNetRetPct))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(MimiTheme.pnlColor(st.avgNetRetPct))
+                            }
+                        }
+                    }
+                    .cardStyle()
+                }
+
                 if let ev = vm.evalReport {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("三轨分离策略评估")
-                            .font(.headline).foregroundColor(.white)
+                        Text("三轨分离总览（信号 ≠ 模拟成交）")
+                            .font(.subheadline.bold()).foregroundColor(.white)
                         Divider().background(MimiTheme.border)
-                        Text("1. 理论信号：共 \(ev.theoretical.total) 条 · 已追踪 \(ev.theoretical.tracked) · 上涨率 \(String(format: "%.1f%%", ev.theoretical.upRatioPct)) · 均收益 \(String(format: "%+.2f%%", ev.theoretical.avgRetPct))")
+                        Text("1. 理论信号：共 \(ev.theoretical.total) 条 · 已追踪 \(ev.theoretical.tracked) · 均收益 \(String(format: "%+.2f%%", ev.theoretical.avgRetPct))")
                         Text("2. 计划模拟：合格 \(ev.plannedSim.eligible) 条 · 胜率 \(String(format: "%.1f%%", ev.plannedSim.winRatePct)) · 扣费均收益 \(String(format: "%+.2f%%", ev.plannedSim.avgNetRetPct))")
                         Text("3. 模拟实盘：\(ev.actualPaper.tradeCount) 笔 · 胜率 \(String(format: "%.1f%%", ev.actualPaper.winRatePct)) · 累计 \(String(format: "%+.2f%%", ev.actualPaper.cumReturnPct))")
                     }
@@ -340,7 +431,7 @@ private struct SignalEvalSubView: View {
                     .background(MimiTheme.border).foregroundColor(.white).cornerRadius(6)
                 }
 
-                ForEach(vm.signalHistory.prefix(30)) { sig in
+                ForEach(vm.signalHistory.prefix(25)) { sig in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text("\(sig.code) \(sig.name)")
@@ -366,12 +457,12 @@ private struct SignalEvalSubView: View {
             .padding(16)
         }
         .background(MimiTheme.bgMain.ignoresSafeArea())
-        .navigationTitle("AI实战评估与信号")
+        .navigationTitle("策略实战评估中心")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-// MARK: - 4. 每日复盘
+// MARK: - 4. 每日自动复盘
 
 private struct DailyReviewSubView: View {
     @ObservedObject var vm: AppViewModel
@@ -380,12 +471,14 @@ private struct DailyReviewSubView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Button("生成今日量化复盘") { vm.generateDailyReview() }
-                        .font(.caption.bold())
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
+                    Button("生成今日复盘") {
+                        Task { await vm.generateDailyReviewWithAutoDeepSeek() }
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
 
-                    Button("DeepSeek 复盘点评") {
+                    Button("手动重测 DeepSeek 点评") {
                         Task { await vm.summarizeDailyReviewWithDeepSeek() }
                     }
                     .font(.caption.bold())
@@ -409,7 +502,7 @@ private struct DailyReviewSubView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .cardStyle()
                 } else {
-                    Text("点击「生成今日量化复盘」汇总大盘、候选、模拟成交与风险总结。")
+                    Text("点击「生成今日复盘」汇总大盘、精选、持仓、失败信号与明日观察计划。")
                         .font(.caption).foregroundColor(MimiTheme.textMuted)
                         .cardStyle()
                 }
@@ -417,7 +510,212 @@ private struct DailyReviewSubView: View {
             .padding(16)
         }
         .background(MimiTheme.bgMain.ignoresSafeArea())
-        .navigationTitle("每日复盘")
+        .navigationTitle("每日自动复盘")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 5. 智能价格提醒管理
+
+private struct PriceAlertsSubView: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var codeInput: String = ""
+    @State private var nameInput: String = ""
+    @State private var priceInput: String = ""
+    @State private var selectedType: SmartAlertType = .idealEntryZone
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 通知权限卡
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("系统通知权限：\(vm.alertPermissionStatus)")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        Spacer()
+                        Button("请求授权") {
+                            Task { await vm.requestNotificationPermission() }
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(6)
+                    }
+                    Text("说明：使用 UNUserNotificationCenter 发送本地提醒；iOS 后台调度可能存在延迟，行情过期时严禁触发买入提醒。")
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                }
+                .cardStyle()
+
+                // 添加提醒卡
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("新增价格/风险提醒")
+                        .font(.subheadline.bold()).foregroundColor(.white)
+                    HStack {
+                        TextField("6位代码", text: $codeInput).keyboardType(.numberPad)
+                            .padding(8).background(MimiTheme.bgMain).cornerRadius(6).foregroundColor(.white)
+                        TextField("名称(可选)", text: $nameInput)
+                            .padding(8).background(MimiTheme.bgMain).cornerRadius(6).foregroundColor(.white)
+                        TextField("触发价", text: $priceInput).keyboardType(.decimalPad)
+                            .padding(8).background(MimiTheme.bgMain).cornerRadius(6).foregroundColor(.white)
+                    }
+                    .font(.caption)
+
+                    HStack {
+                        Picker("类型", selection: $selectedType) {
+                            ForEach(SmartAlertType.allCases, id: \.self) { t in
+                                Text(t.rawValue).tag(t)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Spacer()
+                        Button("添加提醒") {
+                            let p = Double(priceInput) ?? 0.0
+                            vm.addPriceAlert(code: codeInput, name: nameInput.isEmpty ? codeInput : nameInput, type: selectedType, targetPrice: p)
+                            codeInput = ""; nameInput = ""; priceInput = ""
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(6)
+                    }
+                    if !vm.alertStatusMessage.isEmpty {
+                        Text(vm.alertStatusMessage).font(.caption2).foregroundColor(MimiTheme.okGreen)
+                    }
+                }
+                .cardStyle()
+
+                // 提醒列表
+                Text("监控列表（\(vm.alertRules.count) 条）")
+                    .font(.subheadline.bold()).foregroundColor(.white)
+                ForEach(vm.alertRules) { r in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(r.code) \(r.name) · \(r.alertType.rawValue)")
+                                .font(.caption.bold()).foregroundColor(.white)
+                            Text(String(format: "目标价 %.2f · %@", r.targetPrice, r.isPaused ? "已暂停" : "监控中"))
+                                .font(.caption2).foregroundColor(r.isPaused ? MimiTheme.warnAmber : MimiTheme.okGreen)
+                        }
+                        Spacer()
+                        Button(r.isPaused ? "恢复" : "暂停") { vm.togglePauseAlert(id: r.id) }
+                            .font(.caption2.bold()).foregroundColor(MimiTheme.accentBlue)
+                        Button("删除") { vm.deleteAlert(id: r.id) }
+                            .font(.caption2.bold()).foregroundColor(MimiTheme.stockUp)
+                    }
+                    .padding(10).background(MimiTheme.bgCard).cornerRadius(8)
+                }
+
+                // 已触发历史
+                if !vm.alertHistory.isEmpty {
+                    Text("已触发记录（最近 \(vm.alertHistory.count) 条）")
+                        .font(.subheadline.bold()).foregroundColor(.white)
+                    ForEach(vm.alertHistory.prefix(20)) { h in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(h.message).font(.caption).foregroundColor(.white)
+                            Text("\(h.triggeredAt) · 数据时间 \(h.dataTime)")
+                                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                        }
+                        .padding(10).background(MimiTheme.bgCard).cornerRadius(8)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .background(MimiTheme.bgMain.ignoresSafeArea())
+        .navigationTitle("智能价格提醒")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { vm.refreshAlertsState() }
+    }
+}
+
+// MARK: - 6. 选股模型自我评估与独立参数实验
+
+private struct ModelSelfEvalSubView: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var expName: String = "实验策略A"
+    @State private var expMinScore: Double = 82.0
+    @State private var expStopPct: Double = 0.04
+    @State private var expRR: Double = 2.2
+    @State private var expHoldDays: Int = 5
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let se = vm.selfEvalReport {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("评分因子有效性分析（样本 \(se.totalAnalyzed) 笔）")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        ForEach(se.factors) { f in
+                            HStack {
+                                Text(f.factorName).font(.caption.bold()).foregroundColor(.white)
+                                Spacer()
+                                Text(String(format: "高分 %+.2f%% vs 低分 %+.2f%% (差 %+.2f%%)", f.highFactorAvgRetPct, f.lowFactorAvgRetPct, f.spreadPct))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(MimiTheme.pnlColor(f.spreadPct))
+                            }
+                        }
+                    }
+                    .cardStyle()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("模型错误归因统计")
+                            .font(.subheadline.bold()).foregroundColor(.white)
+                        Text("高分下跌(≥80)：\(se.errors.highScoreDropped) | 低分上涨(<75)：\(se.errors.lowScoreRose)")
+                        Text("突破失败：\(se.errors.breakoutFailed) | 假突破：\(se.errors.falseBreakout)")
+                        Text("快速触及止损：\(se.errors.quickStopLossHit) | 数据不完整错误：\(se.errors.incompleteDataErrors)")
+                    }
+                    .font(.caption).foregroundColor(MimiTheme.textMuted)
+                    .cardStyle()
+                }
+
+                // 独立参数实验（样本外验证，绝不修改正式算法）
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("独立实验策略（样本外验证 · 禁止自动覆盖正式算法）")
+                        .font(.subheadline.bold()).foregroundColor(.white)
+                    TextField("实验名称", text: $expName)
+                        .padding(8).background(MimiTheme.bgMain).cornerRadius(6).foregroundColor(.white).font(.caption)
+                    Stepper("实验门槛：\(Int(expMinScore)) 分", value: $expMinScore, in: 70...90, step: 1)
+                        .font(.caption).foregroundColor(.white)
+                    Stepper("止损比例：\(Int(expStopPct * 100))%", value: $expStopPct, in: 0.02...0.08, step: 0.01)
+                        .font(.caption).foregroundColor(.white)
+                    Stepper("目标盈亏比：\(String(format: "%.1f", expRR)):1", value: $expRR, in: 1.5...3.5, step: 0.1)
+                        .font(.caption).foregroundColor(.white)
+                    Stepper("最大持有：\(expHoldDays) 日", value: $expHoldDays, in: 2...10, step: 1)
+                        .font(.caption).foregroundColor(.white)
+
+                    Button {
+                        Task {
+                            await vm.runOutOfSampleExperiment(
+                                name: expName, minScore: expMinScore,
+                                stopLossPct: expStopPct, takeProfitRR: expRR, maxHoldDays: expHoldDays
+                            )
+                        }
+                    } label: {
+                        if vm.isRunningExperiment {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("运行样本外对照实验")
+                                .font(.caption.bold()).frame(maxWidth: .infinity).padding(.vertical, 8)
+                                .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
+                        }
+                    }
+                    .disabled(vm.isRunningExperiment)
+                }
+                .cardStyle()
+
+                ForEach(vm.experimentalStrategies) { e in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(e.name)（门槛 \(Int(e.minScore))分 · 止损 \(Int(e.stopLossPct*100))% · \(e.maxHoldDays)日）")
+                            .font(.caption.bold()).foregroundColor(.white)
+                        Text(String(format: "样本内 %+.2f%% | 样本外 %+.2f%% vs 正式策略 %+.2f%% | 胜率 %.1f%% | 回撤 %.2f%%",
+                                    e.inSampleRet, e.outSampleRet, e.formalOutSampleRet, e.outSampleWinRate, e.outSampleDD))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(MimiTheme.pnlColor(e.outSampleRet))
+                    }
+                    .padding(10).background(MimiTheme.bgCard).cornerRadius(8)
+                }
+            }
+            .padding(16)
+        }
+        .background(MimiTheme.bgMain.ignoresSafeArea())
+        .navigationTitle("模型自我评估")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

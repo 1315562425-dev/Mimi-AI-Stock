@@ -191,26 +191,8 @@ private struct PickDecisionCard: View {
                 }
             }
 
-            // 中间：买入条件、止损止盈、主要风险
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("买入区间：\(item.evaluation.entryZone)")
-                    Spacer()
-                    Text("止损：\(String(format: "%.2f", item.evaluation.stopLoss))")
-                        .foregroundColor(MimiTheme.stockDown)
-                    Text("止盈：\(String(format: "%.2f", item.evaluation.takeProfit))")
-                        .foregroundColor(MimiTheme.stockUp)
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundColor(.white)
-
-                Text("主要风险：\(item.evaluation.riskHint)")
-                    .font(.caption2)
-                    .foregroundColor(MimiTheme.warnAmber)
-            }
-            .padding(10)
-            .background(MimiTheme.bgMain)
-            .cornerRadius(8)
+            // 中间：智能交易计划摘要（买入状态 / 区间 / 止损止盈 / 仓位与风险）
+            SmartPlanSummaryBox(item: item, plan: vm.smartTradePlans[item.code])
 
             // DeepSeek 独立判断摘要栏（默认折叠详情）
             HStack {
@@ -276,7 +258,7 @@ private struct PickDecisionCard: View {
                             .foregroundColor(MimiTheme.textMuted)
                     }
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Button(aiResult == nil ? "请求 DeepSeek 分析" : "重新分析") {
                             Task { await vm.analyzeStockWithDeepSeek(item, forceRefresh: aiResult != nil) }
                         }
@@ -287,6 +269,16 @@ private struct PickDecisionCard: View {
                         .foregroundColor(MimiTheme.accentBlue)
                         .cornerRadius(6)
                         .disabled(isAnalyzing)
+
+                        Button("设买入提醒") {
+                            vm.addPriceAlert(code: item.code, name: item.name, type: .idealEntryZone, targetPrice: item.evaluation.pullbackPrice, note: "智能交易计划理想区间")
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(MimiTheme.border)
+                        .foregroundColor(.white)
+                        .cornerRadius(6)
 
                         Spacer()
 
@@ -308,6 +300,80 @@ private struct PickDecisionCard: View {
             }
         }
         .cardStyle()
+    }
+}
+
+private struct SmartPlanSummaryBox: View {
+    let item: WatchlistItem
+    let plan: SmartTradePlan?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let p = plan {
+                HStack {
+                    Text("买点状态：\(p.status.rawValue)")
+                        .font(.caption.bold())
+                        .foregroundColor(p.status == .ready ? MimiTheme.stockUp : (p.status == .forbidden ? MimiTheme.stockDown : MimiTheme.warnAmber))
+                    Spacer()
+                    Text(String(format: "距计划 %+.2f%% · %@", p.gapToPlanPct, p.holdCycle))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+
+                HStack {
+                    Text("买入：\(String(format: "%.2f~%.2f", p.entryLow, p.entryHigh))")
+                    Spacer()
+                    Text("突破：\(String(format: "%.2f", p.breakoutPrice))")
+                    Spacer()
+                    Text("止损：\(String(format: "%.2f", p.stopLoss))")
+                        .foregroundColor(MimiTheme.stockDown)
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.white)
+
+                HStack {
+                    Text("止盈1：\(String(format: "%.2f", p.takeProfit1))")
+                        .foregroundColor(MimiTheme.stockUp)
+                    Spacer()
+                    Text("止盈2：\(String(format: "%.2f", p.takeProfit2))")
+                        .foregroundColor(MimiTheme.stockUp)
+                    Spacer()
+                    Text(String(format: "盈亏比 %.2f:1", p.rewardRisk))
+                        .foregroundColor(MimiTheme.accentBlue)
+                }
+                .font(.caption.monospacedDigit())
+
+                Text(p.canAfford100Shares
+                     ? String(format: "建议 %d 股 · 占用 ¥%.0f · 预计费 ¥%.1f · 最大亏 ¥%.0f", p.suggestedQty, p.capitalRequired, p.estimatedTotalFees, p.maxLossAmount)
+                     : "仓位受限：按2%风险(200元含费)或可用资金无法买入100股，不建议交易")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(p.canAfford100Shares ? .white : MimiTheme.warnAmber)
+
+                if !p.cannotBuyReasons.isEmpty {
+                    Text("限制说明：\(p.cannotBuyReasons.joined(separator: "；"))")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.warnAmber)
+                }
+            } else {
+                HStack {
+                    Text("买入区间：\(item.evaluation.entryZone)")
+                    Spacer()
+                    Text("止损：\(String(format: "%.2f", item.evaluation.stopLoss))")
+                        .foregroundColor(MimiTheme.stockDown)
+                    Text("止盈：\(String(format: "%.2f", item.evaluation.takeProfit))")
+                        .foregroundColor(MimiTheme.stockUp)
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.white)
+
+                Text("主要风险：\(item.evaluation.riskHint)")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.warnAmber)
+            }
+        }
+        .padding(10)
+        .background(MimiTheme.bgMain)
+        .cornerRadius(8)
     }
 }
 

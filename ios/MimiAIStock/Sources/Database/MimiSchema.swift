@@ -8,7 +8,8 @@ public enum MimiSchema {
         "events", "index_bars", "intraday_alerts", "kv", "lhb_history",
         "orders", "positions", "reports", "sector_rank", "signal_history",
         "stock_industry", "stock_list", "strategy_versions", "trade_calendar", "trades",
-        "user_holdings", "user_trade_actions"
+        "user_holdings", "user_trade_actions",
+        "price_alerts", "price_alert_history", "experimental_strategies"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -355,5 +356,43 @@ public enum MimiSchema {
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, trade_date);
     CREATE INDEX IF NOT EXISTS idx_sig_hist_date ON signal_history(trade_date, rank);
     CREATE INDEX IF NOT EXISTS idx_intra_date ON intraday_alerts(trade_date, ts);
+    CREATE TABLE IF NOT EXISTS price_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        alert_type TEXT NOT NULL,
+        target_price REAL DEFAULT 0,
+        condition_note TEXT DEFAULT '',
+        is_active INTEGER DEFAULT 1,
+        is_paused INTEGER DEFAULT 0,
+        last_triggered_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS price_alert_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        alert_id INTEGER NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        alert_type TEXT NOT NULL,
+        trigger_price REAL DEFAULT 0,
+        data_time TEXT DEFAULT '',
+        message TEXT NOT NULL,
+        triggered_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS experimental_strategies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        min_score REAL NOT NULL,
+        stop_loss_pct REAL NOT NULL,
+        take_profit_rr REAL NOT NULL,
+        max_hold_days INTEGER NOT NULL,
+        in_sample_ret REAL DEFAULT 0,
+        out_sample_ret REAL DEFAULT 0,
+        out_sample_win_rate REAL DEFAULT 0,
+        out_sample_dd REAL DEFAULT 0,
+        formal_ret REAL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
     """
 }

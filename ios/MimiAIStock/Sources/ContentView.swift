@@ -234,24 +234,36 @@ private struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 5. DeepSeek AI 模型状态卡片
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("DeepSeek AI 状态")
-                                .font(.subheadline.bold())
-                                .foregroundColor(.white)
-                            Text(vm.deepSeekConfigured ? "已连接（\(vm.deepSeekConfig.model)）" : "未配置 Key · 仅本地量化运行")
-                                .font(.caption)
-                                .foregroundColor(vm.deepSeekConfigured ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                    // 5. DeepSeek AI 与复盘/提醒状态卡片
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("DeepSeek AI 状态")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.white)
+                                Text(vm.deepSeekConfigured ? "已连接（\(vm.deepSeekConfig.model)）" : "未配置 Key · 仅本地量化运行")
+                                    .font(.caption)
+                                    .foregroundColor(vm.deepSeekConfigured ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text("今日 \(vm.deepSeekUsage.calls)/\(vm.deepSeekConfig.dailyCallLimit) 次")
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundColor(.white)
+                                Text(String(format: "估算 ¥%.3f", vm.deepSeekUsage.estimatedCostRMB))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text("今日 \(vm.deepSeekUsage.calls)/\(vm.deepSeekConfig.dailyCallLimit) 次")
-                                .font(.caption.bold().monospacedDigit())
-                                .foregroundColor(.white)
-                            Text(String(format: "估算 ¥%.3f", vm.deepSeekUsage.estimatedCostRMB))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundColor(MimiTheme.textMuted)
+                        Divider().background(MimiTheme.border)
+                        HStack {
+                            Text("今日复盘：\(vm.hasTodayReview ? "已生成" : "待收盘生成")")
+                                .font(.caption)
+                                .foregroundColor(vm.hasTodayReview ? MimiTheme.okGreen : MimiTheme.textMuted)
+                            Spacer()
+                            Text("价格提醒：\(vm.alertRules.count) 条监控 · 已触发 \(vm.alertHistory.count) 次")
+                                .font(.caption)
+                                .foregroundColor(MimiTheme.accentBlue)
                         }
                     }
                     .cardStyle()
