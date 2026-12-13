@@ -18,12 +18,17 @@ final class MimiSixStageTests: XCTestCase {
     func testSmartTradePlanRiskFeesAnd100ShareLot() {
         let sub = SubScores(trend: 20, volAmt: 16, sector: 14, fundFlow: 10, pattern: 12, riskDeduct: 0)
         let detail = StockScoreDetail(score: 84.0, hasSignal: true, reasons: ["多头排列"], riskHints: [], noBuyReason: "", subScores: sub, scoreDisclaimer: "")
-        let plan = TradePlanner.buildPlan(
-            indicatorBar: IndicatorBar(
-                bar: DailyBar(date: "2026-12-13", open: 10.0, high: 10.4, low: 9.9, close: 10.2, volume: 1_000_000, amount: 3e8, turnover: 5.0, pctChg: 3.5),
-                ma5: 10.0, ma10: 9.8, ma20: 9.5, ma60: 9.0, ma20Slope: 0.05, atr14: 0.3, volRatio5: 1.8, pct: 3.5
-            )
-        )
+        var bars: [DailyBar] = []
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let start = f.date(from: "2026-10-01")!
+        for i in 0..<30 {
+            let d = Calendar.current.date(byAdding: .day, value: i, to: start)!
+            let p = 9.0 + Double(i) * 0.04
+            bars.append(DailyBar(date: f.string(from: d), open: p, high: p * 1.02, low: p * 0.98, close: p, volume: 1_000_000, amount: 3e8, turnover: 5.0, pctChg: 1.5))
+        }
+        let indBar = TechnicalIndicators.compute(bars: bars).last!
+        let plan = TradePlanner.buildPlan(indicatorBar: indBar)
         let cand = SelectedCandidate(rank: 1, code: "000001", name: "平安银行", sector: "银行", tradeDate: "2026-12-13", close: 10.2, pctChg: 3.5, amount: 3e8, scoreDetail: detail, tradePlan: plan)
 
         let smart = SmartTradePlanBuilder.build(candidate: cand, availCash: 10000.0, totalEquity: 10000.0, marketAllow: true, isDataFresh: true)
