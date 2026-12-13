@@ -65,7 +65,37 @@ public final class MimiDatabase {
             }
             try execRaw("PRAGMA foreign_keys=ON;")
             try execRaw(MimiSchema.sql)
+            try migrateDualAccountColumns()
         }
+    }
+
+    private func migrateDualAccountColumns() throws {
+        let migrations: [(table: String, column: String, def: String)] = [
+            ("user_holdings", "account_type", "TEXT DEFAULT 'live'"),
+            ("user_holdings", "buy_time", "TEXT DEFAULT '09:30:00'"),
+            ("user_holdings", "deleted_at", "TEXT DEFAULT ''"),
+            ("user_trade_actions", "account_type", "TEXT DEFAULT 'live'"),
+            ("user_trade_actions", "trade_time", "TEXT DEFAULT '09:30:00'"),
+            ("positions", "account_type", "TEXT DEFAULT 'paper'"),
+            ("trades", "account_type", "TEXT DEFAULT 'paper'"),
+            ("account", "account_type", "TEXT DEFAULT 'paper'"),
+            ("holding_diagnosis_history", "account_type", "TEXT DEFAULT 'paper'")
+        ]
+        var backedUp = false
+        for (tbl, col, def) in migrations {
+            let cols = try query("PRAGMA table_info(\(tbl))").compactMap { $0["name"] as? String }
+            if !cols.contains(col) {
+                if !backedUp && path != ":memory:" {
+                    _ = try? backup(tag: "pre_dual_migration")
+                    backedUp = true
+                }
+                try execRaw("ALTER TABLE \(tbl) ADD COLUMN \(col) \(def);")
+            }
+        }
+        // 确保旧模拟数据归属 paper，不误迁至 live
+        try? execRaw("UPDATE positions SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
+        try? execRaw("UPDATE trades SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
+        try? execRaw("UPDATE account SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
     }
 
     deinit {

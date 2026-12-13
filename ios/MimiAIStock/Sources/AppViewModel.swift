@@ -93,14 +93,26 @@ final class AppViewModel: ObservableObject {
     @Published var intradaySimTest: Bool = false
     public let intradayScanIntervalSeconds: TimeInterval = 180
 
-    // 持仓实时不复权行情缓存与智能持仓中心
+    // 持仓实时不复权行情缓存与双账户智能持仓中心
     @Published var isRefreshingHoldings: Bool = false
     @Published var holdingQuoteStatusText: String = "点击刷新获取最新不复权现价"
+    @Published var selectedHoldingAccountTab: String = "live" // "live" | "paper"
     @Published var holdingAccountOverview: HoldingAccountOverview? = nil
+    @Published var liveAccountOverview: HoldingAccountOverview? = nil
+    @Published var paperAccountOverview: HoldingAccountOverview? = nil
     @Published var unifiedHoldings: [UnifiedHoldingItem] = []
+    @Published var liveUnifiedHoldings: [UnifiedHoldingItem] = []
+    @Published var paperUnifiedHoldings: [UnifiedHoldingItem] = []
     @Published var holdingRankMode: HoldingRankMode = .composite
     @Published var holdingTradeReview: HoldingTradeReviewSummary? = nil
     @Published var holdingDiagnosisHistory: [HoldingDiagnosisRecord] = []
+    @Published var liveDiagnosisHistory: [HoldingDiagnosisRecord] = []
+    @Published var paperDiagnosisHistory: [HoldingDiagnosisRecord] = []
+    @Published var deletedLiveHoldings: [UserHoldingRecord] = []
+    @Published var lastDeletedHolding: UserHoldingRecord? = nil
+    @Published var liveActionMessage: String = ""
+    @Published var liveInitialCapital: Double? = nil
+    @Published var liveAvailableCash: Double? = nil
     @Published var holdingKlines: [String: [DailyBar]] = [:]
     private var latestHoldingQuotes: [String: (quote: SpotQuote, source: String, updatedAt: String, statusLabel: String)] = [:]
 
@@ -143,6 +155,7 @@ final class AppViewModel: ObservableObject {
             self.alertService = alerts
             self.intradayOpportunity = intraOpp
             self.holdingCenter = hCenter
+            self.selectedHoldingAccountTab = database.kvGet("selected_holding_account_tab") ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             _ = review.checkAndCatchUp()
@@ -370,16 +383,84 @@ final class AppViewModel: ObservableObject {
         refreshLocalDiagnostics()
     }
 
-    func addUserHolding(code: String, name: String, price: Double, qty: Int, notes: String) {
+    func setHoldingAccountTab(_ tab: String) {
+        let normalized = (tab == "paper") ? "paper" : "live"
+        selectedHoldingAccountTab = normalized
+        try? db?.kvSet("selected_holding_account_tab", value: normalized)
+        rebuildHoldingCenterState()
+    }
+
+    func saveLiveCapital(initialCapital: Double?, availableCash: Double?) {
         guard let positionAdvisor else { return }
-        _ = positionAdvisor.addHolding(code: code, name: name, buyPrice: price, qty: qty, buyDate: todayString, notes: notes)
+        positionAdvisor.saveLiveCapitalConfig(initialCapital: initialCapital, availableCash: availableCash)
+        liveActionMessage = "实盘资金配置已更新"
+        refreshBatchCState()
+    }
+
+    func addUserHolding(
+        code: String, name: String, price: Double, qty: Int,
+        buyDate: String? = nil, buyTime: String = "09:30:00",
+        fees: Double = 0.0, notes: String = ""
+    ) {
+        guard let positionAdvisor else { return }
+        let res = positionAdvisor.addHolding(
+            code: code, name: name, buyPrice: price, qty: qty,
+            buyDate: buyDate ?? todayString, buyTime: buyTime,
+            fees: fees, notes: notes
+        )
+        liveActionMessage = res.message
         refreshBatchCState()
         refreshLocalDiagnostics()
     }
 
-    func recordHoldingAction(holdingId: Int64, actionType: String, price: Double, qty: Int) {
+    func updateLiveHolding(
+        holdingId: Int64, name: String, buyPrice: Double, qty: Int,
+        buyDate: String, buyTime: String, fees: Double,
+        stopLoss: Double, takeProfit1: Double, takeProfit2: Double, notes: String
+    ) {
         guard let positionAdvisor else { return }
-        _ = positionAdvisor.recordAction(holdingId: holdingId, actionType: actionType, price: price, qty: qty, tradeDate: todayString)
+        let res = positionAdvisor.updateHolding(
+            id: holdingId, name: name, buyPrice: buyPrice, qty: qty,
+            buyDate: buyDate, buyTime: buyTime, fees: fees,
+            stopLoss: stopLoss, takeProfit1: takeProfit1, takeProfit2: takeProfit2, notes: notes
+        )
+        liveActionMessage = res.message
+        refreshBatchCState()
+    }
+
+    func deleteLiveHolding(holdingId: Int64) {
+        guard let positionAdvisor else { return }
+        let target = userHoldings.first(where: { $0.id == holdingId })
+        let res = positionAdvisor.deleteHolding(id: holdingId)
+        if res.ok {
+            lastDeletedHolding = target
+        }
+        liveActionMessage = res.message
+        refreshBatchCState()
+    }
+
+    func restoreLiveHolding(holdingId: Int64) {
+        guard let positionAdvisor else { return }
+        let res = positionAdvisor.restoreHolding(id: holdingId)
+        if res.ok && lastDeletedHolding?.id == holdingId {
+            lastDeletedHolding = nil
+        }
+        liveActionMessage = res.message
+        refreshBatchCState()
+    }
+
+    func recordHoldingAction(
+        holdingId: Int64, actionType: String, price: Double, qty: Int,
+        tradeDate: String? = nil, tradeTime: String = "09:30:00",
+        fees: Double = 0.0, reason: String = ""
+    ) {
+        guard let positionAdvisor else { return }
+        let res = positionAdvisor.recordAction(
+            holdingId: holdingId, actionType: actionType, price: price, qty: qty,
+            tradeDate: tradeDate ?? todayString, tradeTime: tradeTime,
+            fees: fees, reason: reason
+        )
+        liveActionMessage = res.message
         refreshBatchCState()
         refreshLocalDiagnostics()
     }
@@ -592,57 +673,90 @@ final class AppViewModel: ObservableObject {
 
     func rebuildHoldingCenterState() {
         guard let holdingCenter else { return }
-        var items: [UnifiedHoldingItem] = []
+        var paperItems: [UnifiedHoldingItem] = []
+        var liveItems: [UnifiedHoldingItem] = []
 
         for p in paperPositions {
             let qEntry = latestHoldingQuotes[p.code]
-            items.append(holdingCenter.evaluateUnifiedPosition(
+            paperItems.append(holdingCenter.evaluateUnifiedPosition(
                 holdingId: p.tradeId, sourceKind: "paper",
                 code: p.code, name: p.name, qty: p.qty, availQty: p.availQty, frozenQty: max(0, p.qty - p.availQty),
-                costPrice: p.costPrice, stopLoss: p.stopLoss, takeProfit1: p.takeProfit, takeProfit2: MarketRules.roundPrice(p.takeProfit * 1.05),
-                buyDate: p.buyDate, buyReason: "模拟账户自动/手动买入",
+                costPrice: p.costPrice, fees: 0.0, stopLoss: p.stopLoss, takeProfit1: p.takeProfit, takeProfit2: MarketRules.roundPrice(p.takeProfit * 1.05),
+                buyDate: p.buyDate, buyTime: "09:30:00", buyReason: "模拟账户自动/手动买入",
                 quote: qEntry?.quote, bars: holdingKlines[p.code] ?? [], sectorRank: nil,
                 currentDate: todayString,
                 dataSource: qEntry?.source ?? "未连接", updatedAt: qEntry?.updatedAt ?? "--", dataStatus: qEntry?.statusLabel ?? "待刷新"
             ))
         }
 
-        for h in userHoldings {
+        for h in userHoldings where h.accountType == "live" && h.status == "open" {
             let qEntry = latestHoldingQuotes[h.code]
-            let avail = (h.buyDate == todayString) ? 0 : h.qty
-            items.append(holdingCenter.evaluateUnifiedPosition(
-                holdingId: h.id, sourceKind: "personal",
-                code: h.code, name: h.name, qty: h.qty, availQty: avail, frozenQty: (h.buyDate == todayString) ? h.qty : 0,
-                costPrice: h.costPrice, stopLoss: h.stopLoss, takeProfit1: h.takeProfit1, takeProfit2: h.takeProfit2,
-                buyDate: h.buyDate, buyReason: h.notes,
+            let avail = positionAdvisor?.calcLiveSellableQty(holding: h, currentDate: todayString)
+                ?? ((h.buyDate == todayString) ? 0 : h.qty)
+            liveItems.append(holdingCenter.evaluateUnifiedPosition(
+                holdingId: h.id, sourceKind: "live",
+                code: h.code, name: h.name, qty: h.qty, availQty: avail, frozenQty: max(0, h.qty - avail),
+                costPrice: h.costPrice, fees: h.fees, stopLoss: h.stopLoss, takeProfit1: h.takeProfit1, takeProfit2: h.takeProfit2,
+                buyDate: h.buyDate, buyTime: h.buyTime, buyReason: h.notes,
                 quote: qEntry?.quote, bars: holdingKlines[h.code] ?? [], sectorRank: nil,
                 currentDate: todayString,
                 dataSource: qEntry?.source ?? "未连接", updatedAt: qEntry?.updatedAt ?? "--", dataStatus: qEntry?.statusLabel ?? "待刷新"
             ))
         }
 
-        unifiedHoldings = holdingCenter.rank(items: items, by: holdingRankMode)
-        let firstSrc = items.first?.dataSource ?? "未连接"
-        let firstUpd = items.first?.updatedAt ?? "--"
-        let firstSt = items.first?.dataStatus ?? "待刷新"
-        holdingAccountOverview = holdingCenter.buildOverview(
-            paperSummary: paperSummary, items: items,
-            dataSource: firstSrc, updatedAt: firstUpd, dataStatus: firstSt
+        paperUnifiedHoldings = holdingCenter.rank(items: paperItems, by: holdingRankMode)
+        liveUnifiedHoldings = holdingCenter.rank(items: liveItems, by: holdingRankMode)
+        unifiedHoldings = (selectedHoldingAccountTab == "paper") ? paperUnifiedHoldings : liveUnifiedHoldings
+
+        let capCfg = positionAdvisor?.getLiveCapitalConfig() ?? (nil, nil)
+        liveInitialCapital = capCfg.initialCapital
+        liveAvailableCash = capCfg.availableCash
+        let liveRealized = userActions.compactMap(\.realizedPnl).reduce(0.0, +)
+
+        let pSrc = paperItems.first?.dataSource ?? "未连接"
+        let pUpd = paperItems.first?.updatedAt ?? "--"
+        let pSt = paperItems.first?.dataStatus ?? "待刷新"
+        paperAccountOverview = holdingCenter.buildOverview(
+            accountType: "paper",
+            paperSummary: paperSummary, items: paperItems,
+            dataSource: pSrc, updatedAt: pUpd, dataStatus: pSt
         )
-        holdingTradeReview = holdingCenter.buildTradeReview(paperTrades: paperTrades, items: items, signals: signalHistory)
-        holdingDiagnosisHistory = holdingCenter.listDiagnosisHistory()
+
+        let lSrc = liveItems.first?.dataSource ?? "未连接"
+        let lUpd = liveItems.first?.updatedAt ?? "--"
+        let lSt = liveItems.first?.dataStatus ?? "待刷新"
+        liveAccountOverview = holdingCenter.buildOverview(
+            accountType: "live",
+            paperSummary: nil,
+            liveInitialCapital: liveInitialCapital,
+            liveAvailableCash: liveAvailableCash,
+            liveRealizedPnl: liveRealized,
+            items: liveItems,
+            dataSource: lSrc, updatedAt: lUpd, dataStatus: lSt
+        )
+
+        holdingAccountOverview = (selectedHoldingAccountTab == "paper") ? paperAccountOverview : liveAccountOverview
+        holdingTradeReview = holdingCenter.buildTradeReview(paperTrades: paperTrades, items: paperItems, signals: signalHistory)
+        liveDiagnosisHistory = holdingCenter.listDiagnosisHistory(accountType: "live")
+        paperDiagnosisHistory = holdingCenter.listDiagnosisHistory(accountType: "paper")
+        holdingDiagnosisHistory = (selectedHoldingAccountTab == "paper") ? paperDiagnosisHistory : liveDiagnosisHistory
+        deletedLiveHoldings = positionAdvisor?.listDeletedHoldings() ?? []
     }
 
     func saveUnifiedDiagnosis(_ item: UnifiedHoldingItem, modelName: String) {
         guard let holdingCenter else { return }
+        let acct = (item.sourceKind == "paper") ? "paper" : "live"
         let rec = HoldingDiagnosisRecord(
             id: 0, holdingId: item.holdingId, code: item.code, name: item.name,
             tag: item.diagnosisTag, healthScore: item.health.totalScore,
             reason: item.diagnosisReason, riskFactors: item.riskWarnings.joined(separator: "；"),
-            refPrice: item.currentPrice, modelName: modelName, analyzedAt: MimiDatabase.nowString()
+            refPrice: item.currentPrice, modelName: modelName, analyzedAt: MimiDatabase.nowString(),
+            accountType: acct
         )
         holdingCenter.saveDiagnosisRecord(rec)
-        holdingDiagnosisHistory = holdingCenter.listDiagnosisHistory()
+        liveDiagnosisHistory = holdingCenter.listDiagnosisHistory(accountType: "live")
+        paperDiagnosisHistory = holdingCenter.listDiagnosisHistory(accountType: "paper")
+        holdingDiagnosisHistory = (selectedHoldingAccountTab == "paper") ? paperDiagnosisHistory : liveDiagnosisHistory
     }
 
     // MARK: - DeepSeek API 管理、按需分析与费用统计

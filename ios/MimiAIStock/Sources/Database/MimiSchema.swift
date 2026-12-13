@@ -406,7 +406,8 @@ public enum MimiSchema {
         risk_factors TEXT NOT NULL,
         ref_price REAL NOT NULL,
         model_name TEXT NOT NULL,
-        analyzed_at TEXT NOT NULL
+        analyzed_at TEXT NOT NULL,
+        account_type TEXT DEFAULT 'paper'
     );
     """
 }

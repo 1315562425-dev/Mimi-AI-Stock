@@ -43,9 +43,32 @@ public struct HoldingDiagnosisRecord: Identifiable, Equatable {
     public let refPrice: Double
     public let modelName: String
     public let analyzedAt: String
+    public let accountType: String
+
+    public init(
+        id: Int64, holdingId: Int64, code: String, name: String,
+        tag: HoldingAIDiagnosisTag, healthScore: Double, reason: String,
+        riskFactors: String, refPrice: Double, modelName: String,
+        analyzedAt: String, accountType: String = "paper"
+    ) {
+        self.id = id
+        self.holdingId = holdingId
+        self.code = code
+        self.name = name
+        self.tag = tag
+        self.healthScore = healthScore
+        self.reason = reason
+        self.riskFactors = riskFactors
+        self.refPrice = refPrice
+        self.modelName = modelName
+        self.analyzedAt = analyzedAt
+        self.accountType = accountType
+    }
 }
 
 public struct HoldingAccountOverview: Equatable {
+    public let accountType: String
+    public let hasCapitalConfigured: Bool
     public let totalAssets: Double
     public let marketValue: Double
     public let availableCash: Double
@@ -67,13 +90,14 @@ public struct HoldingAccountOverview: Equatable {
 public struct UnifiedHoldingItem: Identifiable, Equatable {
     public var id: String { "\(sourceKind)_\(code)_\(holdingId)" }
     public let holdingId: Int64
-    public let sourceKind: String       // "paper" | "personal"
+    public let sourceKind: String       // "paper" | "live"
     public let code: String
     public let name: String
     public let qty: Int
     public let availQty: Int
     public let frozenQty: Int
     public let costPrice: Double
+    public let fees: Double
     public let currentPrice: Double
     public let prevClose: Double
     public let pctChg: Double
@@ -87,6 +111,7 @@ public struct UnifiedHoldingItem: Identifiable, Equatable {
     public let stopLossDistPct: Double
     public let takeProfitDistPct: Double
     public let buyDate: String
+    public let buyTime: String
     public let holdDays: Int
     public let buyReason: String
     public let currentReason: String
@@ -130,30 +155,65 @@ public final class HoldingCenterService {
     }
 
     public func buildOverview(
+        accountType: String = "paper",
         paperSummary: PaperAccountSummary?,
+        liveInitialCapital: Double? = nil,
+        liveAvailableCash: Double? = nil,
+        liveRealizedPnl: Double = 0.0,
         items: [UnifiedHoldingItem],
         dataSource: String,
         updatedAt: String,
         dataStatus: String
     ) -> HoldingAccountOverview {
-        let cash = paperSummary?.cash ?? 10000.0
-        let frozen = paperSummary?.frozen ?? 0.0
-        let initCap = paperSummary?.initialCapital ?? 10000.0
-        let realized = paperSummary?.realizedPnl ?? 0.0
-
         let mv = items.reduce(0.0) { $0 + $1.currentPrice * Double($1.qty) }
         let floatPnl = items.reduce(0.0) { $0 + $1.floatingPnl }
         let todayPnl = items.reduce(0.0) { $0 + $1.todayPnl }
-        let totalAssets = MarketRules.roundPrice(cash + frozen + mv)
-        let totalRet = initCap > 0 ? ((totalAssets - initCap) / initCap * 10000.0).rounded() / 100.0 : 0.0
-        let posRatio = totalAssets > 0 ? ((mv / totalAssets * 10000.0).rounded() / 100.0) : 0.0
-
         let winCnt = items.filter { $0.floatingPnl > 0 }.count
         let lossCnt = items.filter { $0.floatingPnl < 0 }.count
         let totalRisk = MarketRules.roundPrice(items.reduce(0.0) { $0 + $1.estimatedRiskAmount })
         let maxSingleRisk = items.map(\.estimatedRiskAmount).max() ?? 0.0
 
+        if accountType == "live" {
+            let hasCap = (liveInitialCapital ?? 0) > 0 || liveAvailableCash != nil
+            let cash = liveAvailableCash ?? 0.0
+            let initCap = liveInitialCapital ?? 0.0
+            let totalAssets = hasCap ? MarketRules.roundPrice(cash + mv) : MarketRules.roundPrice(mv)
+            let totalRet = (initCap > 0 && hasCap) ? ((totalAssets - initCap) / initCap * 10000.0).rounded() / 100.0 : 0.0
+            let posRatio = (totalAssets > 0 && hasCap) ? ((mv / totalAssets * 10000.0).rounded() / 100.0) : 0.0
+            return HoldingAccountOverview(
+                accountType: "live",
+                hasCapitalConfigured: hasCap,
+                totalAssets: totalAssets,
+                marketValue: MarketRules.roundPrice(mv),
+                availableCash: MarketRules.roundPrice(cash),
+                frozenCash: 0.0,
+                todayPnl: MarketRules.roundPrice(todayPnl),
+                totalFloatingPnl: MarketRules.roundPrice(floatPnl),
+                realizedPnl: MarketRules.roundPrice(liveRealizedPnl),
+                totalReturnPct: totalRet,
+                positionRatioPct: posRatio,
+                winningCount: winCnt,
+                losingCount: lossCnt,
+                totalRiskAmount: totalRisk,
+                maxSingleRiskAmount: maxSingleRisk,
+                dataSource: dataSource,
+                updatedAt: updatedAt,
+                dataStatus: dataStatus
+            )
+        }
+
+        let cash = paperSummary?.cash ?? 10000.0
+        let frozen = paperSummary?.frozen ?? 0.0
+        let initCap = paperSummary?.initialCapital ?? 10000.0
+        let realized = paperSummary?.realizedPnl ?? 0.0
+
+        let totalAssets = MarketRules.roundPrice(cash + frozen + mv)
+        let totalRet = initCap > 0 ? ((totalAssets - initCap) / initCap * 10000.0).rounded() / 100.0 : 0.0
+        let posRatio = totalAssets > 0 ? ((mv / totalAssets * 10000.0).rounded() / 100.0) : 0.0
+
         return HoldingAccountOverview(
+            accountType: "paper",
+            hasCapitalConfigured: true,
             totalAssets: totalAssets,
             marketValue: MarketRules.roundPrice(mv),
             availableCash: MarketRules.roundPrice(cash),
@@ -182,10 +242,12 @@ public final class HoldingCenterService {
         availQty: Int,
         frozenQty: Int,
         costPrice: Double,
+        fees: Double = 0.0,
         stopLoss: Double,
         takeProfit1: Double,
         takeProfit2: Double,
         buyDate: String,
+        buyTime: String = "09:30:00",
         buyReason: String,
         quote: SpotQuote?,
         bars: [DailyBar],
@@ -250,11 +312,11 @@ public final class HoldingCenterService {
         return UnifiedHoldingItem(
             holdingId: holdingId, sourceKind: sourceKind,
             code: code, name: name, qty: qty, availQty: availQty, frozenQty: frozenQty,
-            costPrice: costPrice, currentPrice: curPrice, prevClose: prevClose, pctChg: pctChg,
+            costPrice: costPrice, fees: fees, currentPrice: curPrice, prevClose: prevClose, pctChg: pctChg,
             floatingPnl: floating, floatingPnlPct: floatingPct, todayPnl: todayPnl, todayPnlPct: todayPct,
             stopLoss: stopLoss, takeProfit1: takeProfit1, takeProfit2: takeProfit2,
             stopLossDistPct: slDist, takeProfitDistPct: tpDist,
-            buyDate: buyDate, holdDays: days,
+            buyDate: buyDate, buyTime: buyTime, holdDays: days,
             buyReason: buyReason.isEmpty ? "短线量化/手动建仓" : buyReason,
             currentReason: curReason,
             estimatedRiskAmount: estRisk,
@@ -445,18 +507,23 @@ public final class HoldingCenterService {
 
     public func saveDiagnosisRecord(_ rec: HoldingDiagnosisRecord) {
         try? db.execute(
-            "INSERT INTO holding_diagnosis_history(holding_id,code,name,diagnosis_tag,health_score,reason,risk_factors,ref_price,model_name,analyzed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO holding_diagnosis_history(holding_id,code,name,diagnosis_tag,health_score,reason,risk_factors,ref_price,model_name,analyzed_at,account_type) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             params: [
                 .int(rec.holdingId), .text(rec.code), .text(rec.name), .text(rec.tag.rawValue),
                 .double(rec.healthScore), .text(rec.reason), .text(rec.riskFactors),
-                .double(rec.refPrice), .text(rec.modelName), .text(rec.analyzedAt)
+                .double(rec.refPrice), .text(rec.modelName), .text(rec.analyzedAt),
+                .text(rec.accountType)
             ]
         )
     }
 
-    public func listDiagnosisHistory(code: String? = nil, limit: Int = 30) -> [HoldingDiagnosisRecord] {
-        let rows: [[String: Any]]
-        if let c = code {
+    public func listDiagnosisHistory(accountType: String? = nil, code: String? = nil, limit: Int = 30) -> [HoldingDiagnosisRecord] {
+        let rows: [[String: SQLiteValue]]
+        if let at = accountType, let c = code {
+            rows = (try? db.query("SELECT * FROM holding_diagnosis_history WHERE account_type=? AND code=? ORDER BY id DESC LIMIT ?", params: [.text(at), .text(c), .int(Int64(limit))])) ?? []
+        } else if let at = accountType {
+            rows = (try? db.query("SELECT * FROM holding_diagnosis_history WHERE account_type=? ORDER BY id DESC LIMIT ?", params: [.text(at), .int(Int64(limit))])) ?? []
+        } else if let c = code {
             rows = (try? db.query("SELECT * FROM holding_diagnosis_history WHERE code=? ORDER BY id DESC LIMIT ?", params: [.text(c), .int(Int64(limit))])) ?? []
         } else {
             rows = (try? db.query("SELECT * FROM holding_diagnosis_history ORDER BY id DESC LIMIT ?", params: [.int(Int64(limit))])) ?? []
@@ -473,7 +540,8 @@ public final class HoldingCenterService {
                 riskFactors: (r["risk_factors"] as? String) ?? "",
                 refPrice: (r["ref_price"] as? Double) ?? 0.0,
                 modelName: (r["model_name"] as? String) ?? "",
-                analyzedAt: (r["analyzed_at"] as? String) ?? ""
+                analyzedAt: (r["analyzed_at"] as? String) ?? "",
+                accountType: (r["account_type"] as? String) ?? "paper"
             )
         }
     }
