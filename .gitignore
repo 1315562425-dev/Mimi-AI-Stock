@@ -1,0 +1,28 @@
+# 严禁上传任何数据库、备份、个人配置、日志与敏感信息
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.zip
+database/
+backups/
+logs/
+reports/output/
+config/settings.json
+.env
+*.pem
+*.p12
+*.mobileprovision
+
+# Python 环境与缓存
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Xcode / iOS 构建产物
+ios/**/build/
+ios/**/*.xcodeproj
+ios/**/DerivedData/
+.DS_Store

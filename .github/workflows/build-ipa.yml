@@ -1,0 +1,70 @@
+name: Build iOS IPA (Stage 0)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and iOS SDK versions
+        run: |
+          xcodebuild -version
+          echo "iOS SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios/MimiAIStock
+        run: xcodegen generate
+
+      - name: Build unsigned Release archive (iphoneos / arm64)
+        working-directory: ios/MimiAIStock
+        run: |
+          xcodebuild \
+            -project MimiAIStock.xcodeproj \
+            -scheme MimiAIStock \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath build/MimiAIStock.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA and verify structure
+        working-directory: ios/MimiAIStock
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/MimiAIStock.xcarchive/Products/Applications/MimiAIStock.app build/ipa/Payload/
+          (cd build/ipa && zip -r ../MimiAIStock-Stage0.ipa Payload)
+          echo "=== IPA Contents ==="
+          unzip -l build/MimiAIStock-Stage0.ipa
+          echo "=== Mach-O Binary Info ==="
+          file build/ipa/Payload/MimiAIStock.app/MimiAIStock
+          echo "=== CodeSign Info ==="
+          codesign -dvv build/ipa/Payload/MimiAIStock.app 2>&1 || true
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MimiAIStock-Stage0-IPA
+          path: ios/MimiAIStock/build/MimiAIStock-Stage0.ipa
+          if-no-files-found: error
+          retention-days: 14
