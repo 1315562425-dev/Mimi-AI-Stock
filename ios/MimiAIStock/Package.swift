@@ -10,7 +10,8 @@ let package = Package(
     targets: [
         .target(
             name: "MimiCore",
-            path: "Sources/Core"
+            path: "Sources",
+            sources: ["Core", "Database", "Data", "Services"]
         ),
         .testTarget(
             name: "MimiCoreTests",

@@ -16,8 +16,10 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: "咪咪 AI 选股系统"
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UIUserInterfaceStyle: "Dark"
         UILaunchScreen:
           UIColorName: ""

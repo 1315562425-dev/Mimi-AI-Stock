@@ -1,0 +1,162 @@
+import Foundation
+
+/// 数据仓库：交易日历 + SQLite 行情缓存 + TTL 内存缓存 + 数据源调度
+public final class MarketRepository {
+    public let db: MimiDatabase
+    public let provider: MarketDataProvider
+
+    private var cachedIndexSpot: (ts: Date, result: DataResult<IndexQuote>)?
+    private var calendarSet: Set<String> = []
+    public private(set) var calendarIsFallback: Bool = false
+    private let lock = NSLock()
+
+    public init(db: MimiDatabase, provider: MarketDataProvider? = nil) {
+        self.db = db
+        self.provider = provider ?? MarketDataProvider(db: db)
+        loadCalendarFromDB()
+    }
+
+    private func loadCalendarFromDB() {
+        if let rows = try? db.query("SELECT date FROM trade_calendar ORDER BY date") {
+            let dates = rows.compactMap { $0["date"] as? String }
+            lock.withLock {
+                self.calendarSet = Set(dates)
+                self.calendarIsFallback = dates.isEmpty
+            }
+        }
+    }
+
+    public func saveCalendar(dates: [String]) throws {
+        try db.transaction { exec in
+            for d in dates {
+                try exec("INSERT OR IGNORE INTO trade_calendar(date) VALUES(?)", [.text(d)])
+            }
+        }
+        lock.withLock {
+            self.calendarSet.formUnion(dates)
+            self.calendarIsFallback = self.calendarSet.isEmpty
+        }
+    }
+
+    public func isTradingDay(_ date: Date = Date()) -> Bool {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let key = f.string(from: date)
+
+        let (cal, fb) = lock.withLock { (calendarSet, calendarIsFallback) }
+        if !fb && !cal.isEmpty {
+            return cal.contains(key)
+        }
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let wd = greg.component(.weekday, from: date)
+        return wd != 1 && wd != 7
+    }
+
+    public func prevTradingDay(from date: Date = Date()) -> String {
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = greg.timeZone
+
+        var cur = greg.date(byAdding: .day, value: -1, to: date) ?? date
+        for _ in 0..<30 {
+            if isTradingDay(cur) {
+                return f.string(from: cur)
+            }
+            cur = greg.date(byAdding: .day, value: -1, to: cur) ?? cur
+        }
+        return f.string(from: cur)
+    }
+
+    public func lastCompletedTradingDay(now: Date = Date()) -> String {
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = greg.timeZone
+
+        let comps = greg.dateComponents([.hour, .minute], from: now)
+        let mins = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        if isTradingDay(now) && mins >= 15 * 60 + 5 {
+            return f.string(from: now)
+        }
+        return prevTradingDay(from: now)
+    }
+
+    public func indexSpot(ttl: TimeInterval = 20) async -> DataResult<IndexQuote> {
+        if let cached = lock.withLock({ cachedIndexSpot }), Date().timeIntervalSince(cached.ts) <= ttl {
+            return cached.result
+        }
+        let res = await provider.indexSpot(isTradingDay: isTradingDay())
+        if res.ok {
+            lock.withLock { cachedIndexSpot = (Date(), res) }
+        }
+        return res
+    }
+
+    /// 获取个股历史日线并缓存至 SQLite `daily_bars`
+    public func getHist(code rawCode: String, days: Int = 120, adjust: String = "qfq") async -> (bars: [DailyBar], source: String, error: String) {
+        let code = MarketRules.normalizeCode(rawCode)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let endStr = f.string(from: Date())
+        let startDate = Calendar.current.date(byAdding: .day, value: -(days * 2 + 30), to: Date()) ?? Date()
+        let startStr = f.string(from: startDate)
+
+        let res = await provider.dailyHist(code: code, start: startStr, end: endStr, adjust: adjust)
+        if res.ok && !res.items.isEmpty {
+            let nowStr = MimiDatabase.nowString()
+            try? db.transaction { exec in
+                for b in res.items {
+                    try exec(
+                        "INSERT OR REPLACE INTO daily_bars(code,date,open,high,low,close,volume,amount,turnover,pct_chg,source,fetched_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        [
+                            .text(code), .text(b.date),
+                            .double(b.open), .double(b.high), .double(b.low), .double(b.close),
+                            .double(b.volume), .double(b.amount),
+                            b.turnover.map { .double($0) } ?? .null,
+                            b.pctChg.map { .double($0) } ?? .null,
+                            .text(res.source), .text(nowStr)
+                        ]
+                    )
+                }
+            }
+            return (Array(res.items.suffix(days)), res.source, "")
+        }
+
+        // 网络失败时回退读取本地 SQLite 缓存
+        let cached = loadCachedBars(code: code, limit: days)
+        if !cached.isEmpty {
+            return (cached, "sqlite_cache", res.error)
+        }
+        return ([], "missing", res.error)
+    }
+
+    public func loadCachedBars(code rawCode: String, limit: Int = 120) -> [DailyBar] {
+        let code = MarketRules.normalizeCode(rawCode)
+        guard let rows = try? db.query(
+            "SELECT date,open,high,low,close,volume,amount,turnover,pct_chg FROM daily_bars WHERE code=? ORDER BY date DESC LIMIT ?",
+            params: [.text(code), .int(Int64(limit))]
+        ) else { return [] }
+
+        return rows.reversed().compactMap { r in
+            guard let d = r["date"] as? String,
+                  let o = r["open"] as? Double,
+                  let h = r["high"] as? Double,
+                  let l = r["low"] as? Double,
+                  let c = r["close"] as? Double,
+                  let v = r["volume"] as? Double,
+                  let a = r["amount"] as? Double else { return nil }
+            return DailyBar(
+                date: d, open: o, high: h, low: l, close: c,
+                volume: v, amount: a,
+                turnover: r["turnover"] as? Double,
+                pctChg: r["pct_chg"] as? Double
+            )
+        }
+    }
+}
