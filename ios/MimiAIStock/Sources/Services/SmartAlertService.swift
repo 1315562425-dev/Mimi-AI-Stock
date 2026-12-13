@@ -190,7 +190,7 @@ public final class SmartAlertService {
 
     // MARK: 触发评估（去重 + 冷却 + 过期拦截 + 停牌涨跌停特殊处理）
     public func evaluate(
-        quotes: [String: MarketQuote],
+        quotes: [String: SpotQuote],
         isDataFresh: Bool,
         dataTime: String,
         now: Date = Date()

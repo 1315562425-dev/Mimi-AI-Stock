@@ -148,7 +148,7 @@ public final class DailyReviewService {
         fHM.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         let hm = fHM.string(from: now)
 
-        guard repo.isTradingDay(date: today), hm >= "15:10" else {
+        guard repo.isTradingDay(now), hm >= "15:10" else {
             return (false, nil)
         }
         if hasReview(for: today) {

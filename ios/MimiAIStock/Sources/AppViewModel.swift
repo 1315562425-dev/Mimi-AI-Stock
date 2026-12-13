@@ -344,7 +344,7 @@ final class AppViewModel: ObservableObject {
             evalReport = StrategyEvaluator.evaluate(signals: signalHistory, paperSummary: paperSummary)
         }
         combatEvalReport = CombatEvaluator.evaluate(signals: signalHistory)
-        selfEvalReport = ModelSelfEvaluator.evaluate(signals: signalHistory)
+        selfEvalReport = ModelSelfEvaluator.evaluate(signals: signalHistory, db: db)
         if let db {
             experimentalStrategies = ModelSelfEvaluator.listExperiments(db: db)
         }

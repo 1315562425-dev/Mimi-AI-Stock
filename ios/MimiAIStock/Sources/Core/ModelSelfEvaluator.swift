@@ -42,17 +42,28 @@ public struct SelfEvaluationReport: Equatable {
 /// 阶段六：选股模型自我评估与独立参数实验（严禁自动修改正式评分权重、80分门槛、止损止盈与交易规则）
 public enum ModelSelfEvaluator {
 
-    public static func evaluate(signals: [SignalHistoryRecord]) -> SelfEvaluationReport {
+    public static func evaluate(signals: [SignalHistoryRecord], db: MimiDatabase? = nil) -> SelfEvaluationReport {
         let settled = signals.filter { $0.trackStatus == "completed" || $0.trackStatus == "partial" }
+
+        var dbSubMap: [Int64: [String: Double]] = [:]
+        var dbMissingSource: Set<Int64> = []
+        if let db {
+            let rows = (try? db.query("SELECT id, sub_scores, data_source FROM signal_history")) ?? []
+            for r in rows {
+                let sid = (r["id"] as? Int64) ?? 0
+                if let ds = r["data_source"] as? String, ds.isEmpty { dbMissingSource.insert(sid) }
+                if let jsonStr = r["sub_scores"] as? String,
+                   let data = jsonStr.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Double] {
+                    dbSubMap[sid] = obj
+                }
+            }
+        }
 
         var parsedRows: [(sig: SignalHistoryRecord, sub: [String: Double], ret: Double)] = []
         for s in settled {
             guard let ret = (s.ret5d ?? s.ret3d ?? s.ret1d) else { continue }
-            var subMap: [String: Double] = [:]
-            if let data = s.subScoresJSON.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Double] {
-                subMap = obj
-            }
+            let subMap = dbSubMap[s.id] ?? [:]
             parsedRows.append((s, subMap, ret))
         }
 
@@ -85,7 +96,7 @@ public enum ModelSelfEvaluator {
         let brkFailed = parsedRows.filter { $0.sig.reason.contains("突破") && $0.ret < 0 }.count
         let falseBrk = parsedRows.filter { $0.sig.reason.contains("突破") && ($0.sig.maxGain5d ?? 0) > 2.0 && $0.ret < 0 }.count
         let quickSL = parsedRows.filter { $0.sig.hitSl == 1 }.count
-        let dataErr = settled.filter { $0.dataSource.isEmpty || $0.entryValid == 0 }.count
+        let dataErr = settled.filter { $0.entryValid == 0 || dbMissingSource.contains($0.id) }.count
 
         let errors = ModelErrorStats(
             highScoreDropped: highDropped,
@@ -128,19 +139,12 @@ public enum ModelSelfEvaluator {
         }
         guard !outSampleUniverse.isEmpty else { return nil }
 
-        let expPlan = StrategyPlanConfig(
-            atrStopMult: 1.5,
-            minStopPct: stopLossPct,
-            maxStopPct: max(stopLossPct, 0.07),
-            rewardRisk: takeProfitRR,
-            entryZonePct: 0.02,
-            minScore: minScore
-        )
         let expRisk = AccountRiskConfig(maxHoldDays: maxHoldDays)
+        let expKey = minScore >= 85.0 ? "B" : "C"
 
-        let inRes = BacktestEngine.run(universe: inSampleUniverse, strategyKey: "EXP_IN", strategy: expPlan, account: expRisk)
-        let outRes = BacktestEngine.run(universe: outSampleUniverse, strategyKey: "EXP_OUT", strategy: expPlan, account: expRisk)
-        let formalOut = BacktestEngine.run(universe: outSampleUniverse, strategyKey: "A", strategy: StrategyPlanConfig(), account: AccountRiskConfig())
+        let inRes = BacktestEngine.run(universe: inSampleUniverse, strategyKey: expKey, account: expRisk)
+        let outRes = BacktestEngine.run(universe: outSampleUniverse, strategyKey: expKey, account: expRisk)
+        let formalOut = BacktestEngine.run(universe: outSampleUniverse, strategyKey: "A", account: AccountRiskConfig())
 
         let now = MimiDatabase.nowString()
         try? db.execute(

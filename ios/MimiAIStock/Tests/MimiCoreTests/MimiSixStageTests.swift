@@ -76,16 +76,15 @@ final class MimiSixStageTests: XCTestCase {
     func testCombatEvaluatorBucketsStylesAndNoFutureLeak() {
         let settledWin = SignalHistoryRecord(
             id: 1, tradeDate: "2026-12-01", code: "000001", name: "平安", sector: "银行", rank: 1, score: 86.0,
-            subScoresJSON: "{\"trend\":20,\"volAmt\":16,\"sector\":14,\"fundFlow\":10,\"pattern\":12,\"riskDeduct\":0}",
             price: 10.0, entryLow: 9.8, entryHigh: 10.2, stopLoss: 9.5, takeProfit: 11.0,
             reason: "放量突破", ret1d: 2.0, ret3d: 4.0, ret5d: 5.5, maxGain5d: 6.0, maxDd5d: -1.0,
-            hitTp: 1, hitSl: 0, entryValid: 1, trackStatus: "completed", dataSource: "eastmoney"
+            hitTp: 1, hitSl: 0, entryValid: 1, trackStatus: "completed"
         )
         let unsettled = SignalHistoryRecord(
             id: 2, tradeDate: "2026-12-13", code: "600519", name: "茅台", sector: "白酒", rank: 1, score: 91.0,
-            subScoresJSON: "{}", price: 1500.0, entryLow: 1490.0, entryHigh: 1510.0, stopLoss: 1450.0, takeProfit: 1600.0,
+            price: 1500.0, entryLow: 1490.0, entryHigh: 1510.0, stopLoss: 1450.0, takeProfit: 1600.0,
             reason: "趋势多头", ret1d: 3.0, ret3d: nil, ret5d: nil, maxGain5d: nil, maxDd5d: nil,
-            hitTp: 0, hitSl: 0, entryValid: 1, trackStatus: "pending", dataSource: "eastmoney"
+            hitTp: 0, hitSl: 0, entryValid: 1, trackStatus: "pending"
         )
 
         let rep = CombatEvaluator.evaluate(signals: [settledWin, unsettled])
@@ -123,7 +122,11 @@ final class MimiSixStageTests: XCTestCase {
         let addDup = service.addRule(code: "000001", name: "平安银行", alertType: .idealEntryZone, targetPrice: 10.50)
         XCTAssertFalse(addDup.ok, "同股票同类型提醒必须去重")
 
-        let q = MarketQuote(code: "000001", name: "平安银行", price: 10.30, open: 10.1, high: 10.4, low: 10.0, prevClose: 10.0, volume: 1_000_000, amount: 2e8, pctChg: 3.0, turnover: 3.0, volumeRatio: 1.5, dataTime: "2026-12-13 10:30")
+        let q = SpotQuote(
+            code: "000001", name: "平安银行", price: 10.30, pctChg: 3.0, change: 0.30,
+            volume: 1_000_000, amount: 2e8, high: 10.4, low: 10.0, open: 10.1, prevClose: 10.0,
+            volumeRatio: 1.5, turnover: 3.0, pe: nil, pb: nil, totalMv: nil, floatMv: nil
+        )
 
         // 行情过期严禁触发买入提醒
         let staleHit = await service.evaluate(quotes: ["000001": q], isDataFresh: false, dataTime: "2026-12-13 10:30")
