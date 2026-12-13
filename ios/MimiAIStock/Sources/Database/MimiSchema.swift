@@ -9,7 +9,8 @@ public enum MimiSchema {
         "orders", "positions", "reports", "sector_rank", "signal_history",
         "stock_industry", "stock_list", "strategy_versions", "trade_calendar", "trades",
         "user_holdings", "user_trade_actions",
-        "price_alerts", "price_alert_history", "experimental_strategies"
+        "price_alerts", "price_alert_history", "experimental_strategies",
+        "holding_diagnosis_history"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -393,6 +394,19 @@ public enum MimiSchema {
         out_sample_dd REAL DEFAULT 0,
         formal_ret REAL DEFAULT 0,
         created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS holding_diagnosis_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        holding_id INTEGER DEFAULT 0,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        diagnosis_tag TEXT NOT NULL,
+        health_score REAL NOT NULL,
+        reason TEXT NOT NULL,
+        risk_factors TEXT NOT NULL,
+        ref_price REAL NOT NULL,
+        model_name TEXT NOT NULL,
+        analyzed_at TEXT NOT NULL
     );
     """
 }

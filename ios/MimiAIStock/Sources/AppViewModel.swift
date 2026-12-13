@@ -17,6 +17,7 @@ final class AppViewModel: ObservableObject {
     let deepSeek: DeepSeekService?
     let alertService: SmartAlertService?
     let intradayOpportunity: IntradayOpportunityService?
+    let holdingCenter: HoldingCenterService?
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -92,9 +93,15 @@ final class AppViewModel: ObservableObject {
     @Published var intradaySimTest: Bool = false
     public let intradayScanIntervalSeconds: TimeInterval = 180
 
-    // 持仓实时不复权行情缓存
+    // 持仓实时不复权行情缓存与智能持仓中心
     @Published var isRefreshingHoldings: Bool = false
     @Published var holdingQuoteStatusText: String = "点击刷新获取最新不复权现价"
+    @Published var holdingAccountOverview: HoldingAccountOverview? = nil
+    @Published var unifiedHoldings: [UnifiedHoldingItem] = []
+    @Published var holdingRankMode: HoldingRankMode = .composite
+    @Published var holdingTradeReview: HoldingTradeReviewSummary? = nil
+    @Published var holdingDiagnosisHistory: [HoldingDiagnosisRecord] = []
+    @Published var holdingKlines: [String: [DailyBar]] = [:]
     private var latestHoldingQuotes: [String: (quote: SpotQuote, source: String, updatedAt: String, statusLabel: String)] = [:]
 
     var todayString: String {
@@ -120,6 +127,7 @@ final class AppViewModel: ObservableObject {
             let ds = DeepSeekService(db: database)
             let alerts = SmartAlertService(db: database)
             let intraOpp = IntradayOpportunityService(repo: repository, db: database, alertService: alerts)
+            let hCenter = HoldingCenterService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -134,6 +142,7 @@ final class AppViewModel: ObservableObject {
             self.deepSeek = ds
             self.alertService = alerts
             self.intradayOpportunity = intraOpp
+            self.holdingCenter = hCenter
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             _ = review.checkAndCatchUp()
@@ -156,6 +165,7 @@ final class AppViewModel: ObservableObject {
             self.deepSeek = nil
             self.alertService = nil
             self.intradayOpportunity = nil
+            self.holdingCenter = nil
             self.initError = error.localizedDescription
         }
     }
@@ -314,6 +324,7 @@ final class AppViewModel: ObservableObject {
                 }
             }
         }
+        rebuildHoldingCenterState()
     }
 
     func submitPaperBuy(code: String, name: String, price: Double) {
@@ -569,7 +580,69 @@ final class AppViewModel: ObservableObject {
             }
             holdingQuoteStatusText = "行情获取失败（\(res.error)）· 未更新现价"
         }
+        // 同步拉取持仓K线用于健康评分与详情图
+        for c in codes {
+            let (bars, _, _) = await repo.getHist(code: c, days: 60, adjust: "qfq")
+            if !bars.isEmpty {
+                holdingKlines[c] = bars
+            }
+        }
         refreshBatchCState()
+    }
+
+    func rebuildHoldingCenterState() {
+        guard let holdingCenter else { return }
+        var items: [UnifiedHoldingItem] = []
+
+        for p in paperPositions {
+            let qEntry = latestHoldingQuotes[p.code]
+            items.append(holdingCenter.evaluateUnifiedPosition(
+                holdingId: p.tradeId, sourceKind: "paper",
+                code: p.code, name: p.name, qty: p.qty, availQty: p.availQty, frozenQty: max(0, p.qty - p.availQty),
+                costPrice: p.costPrice, stopLoss: p.stopLoss, takeProfit1: p.takeProfit, takeProfit2: MarketRules.roundPrice(p.takeProfit * 1.05),
+                buyDate: p.buyDate, buyReason: "模拟账户自动/手动买入",
+                quote: qEntry?.quote, bars: holdingKlines[p.code] ?? [], sectorRank: nil,
+                currentDate: todayString,
+                dataSource: qEntry?.source ?? "未连接", updatedAt: qEntry?.updatedAt ?? "--", dataStatus: qEntry?.statusLabel ?? "待刷新"
+            ))
+        }
+
+        for h in userHoldings {
+            let qEntry = latestHoldingQuotes[h.code]
+            let avail = (h.buyDate == todayString) ? 0 : h.qty
+            items.append(holdingCenter.evaluateUnifiedPosition(
+                holdingId: h.id, sourceKind: "personal",
+                code: h.code, name: h.name, qty: h.qty, availQty: avail, frozenQty: (h.buyDate == todayString) ? h.qty : 0,
+                costPrice: h.costPrice, stopLoss: h.stopLoss, takeProfit1: h.takeProfit1, takeProfit2: h.takeProfit2,
+                buyDate: h.buyDate, buyReason: h.notes,
+                quote: qEntry?.quote, bars: holdingKlines[h.code] ?? [], sectorRank: nil,
+                currentDate: todayString,
+                dataSource: qEntry?.source ?? "未连接", updatedAt: qEntry?.updatedAt ?? "--", dataStatus: qEntry?.statusLabel ?? "待刷新"
+            ))
+        }
+
+        unifiedHoldings = holdingCenter.rank(items: items, by: holdingRankMode)
+        let firstSrc = items.first?.dataSource ?? "未连接"
+        let firstUpd = items.first?.updatedAt ?? "--"
+        let firstSt = items.first?.dataStatus ?? "待刷新"
+        holdingAccountOverview = holdingCenter.buildOverview(
+            paperSummary: paperSummary, items: items,
+            dataSource: firstSrc, updatedAt: firstUpd, dataStatus: firstSt
+        )
+        holdingTradeReview = holdingCenter.buildTradeReview(paperTrades: paperTrades, items: items, signals: signalHistory)
+        holdingDiagnosisHistory = holdingCenter.listDiagnosisHistory()
+    }
+
+    func saveUnifiedDiagnosis(_ item: UnifiedHoldingItem, modelName: String) {
+        guard let holdingCenter else { return }
+        let rec = HoldingDiagnosisRecord(
+            id: 0, holdingId: item.holdingId, code: item.code, name: item.name,
+            tag: item.diagnosisTag, healthScore: item.health.totalScore,
+            reason: item.diagnosisReason, riskFactors: item.riskWarnings.joined(separator: "；"),
+            refPrice: item.currentPrice, modelName: modelName, analyzedAt: MimiDatabase.nowString()
+        )
+        holdingCenter.saveDiagnosisRecord(rec)
+        holdingDiagnosisHistory = holdingCenter.listDiagnosisHistory()
     }
 
     // MARK: - DeepSeek API 管理、按需分析与费用统计

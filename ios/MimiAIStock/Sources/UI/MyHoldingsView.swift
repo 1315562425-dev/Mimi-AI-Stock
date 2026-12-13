@@ -4,6 +4,7 @@ import Vision
 
 struct MyHoldingsView: View {
     @ObservedObject var vm: AppViewModel
+    @State private var subTab: Int = 0
     @State private var showAddSheet = false
     @State private var codeInput = ""
     @State private var nameInput = ""
@@ -14,218 +15,32 @@ struct MyHoldingsView: View {
     @State private var selectedPhoto: PhotosPickerItem? = nil
     @State private var ocrStatus = ""
 
-    // 隐私预览确认弹窗状态（DeepSeek 持仓诊断必须用户主动触发且确认发送内容）
-    @State private var pendingDiagHolding: UserHoldingRecord? = nil
-    @State private var pendingDiagPreview: String = ""
-    @State private var pendingDiagLocal: HoldingDiagnosis? = nil
-
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 顶部说明与录入按钮
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("我的持仓")
-                                .font(.headline)
-                                .foregroundColor(.white)
-                            Spacer()
-                            Button {
-                                Task { await vm.refreshHoldingQuotes(forceRefresh: true) }
-                            } label: {
-                                if vm.isRefreshingHoldings {
-                                    ProgressView().scaleEffect(0.75)
-                                } else {
-                                    Label("刷新现价", systemImage: "arrow.clockwise")
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(MimiTheme.border)
-                                        .foregroundColor(.white)
-                                        .cornerRadius(8)
-                                }
-                            }
-                            .disabled(vm.isRefreshingHoldings)
-
-                            Button {
-                                showAddSheet = true
-                            } label: {
-                                Label("录入持仓", systemImage: "plus")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(MimiTheme.accentBlue)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(8)
-                            }
-                        }
-                        Text(vm.holdingQuoteStatusText)
-                            .font(.caption2)
-                            .foregroundColor(vm.holdingQuoteStatusText.contains("失败") ? MimiTheme.warnAmber : MimiTheme.accentBlue)
-                        Text("采用不复权最新快照核算真实盈亏；DeepSeek 诊断仅在您确认后发送脱敏参数。")
-                            .font(.caption2)
-                            .foregroundColor(MimiTheme.textMuted)
-                    }
-                    .cardStyle()
-
-                    if vm.holdingSmartReports.isEmpty {
-                        Text("暂无持仓记录，点击右上角「录入持仓」或通过截图离线识别录入。")
-                            .font(.footnote)
-                            .foregroundColor(MimiTheme.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .cardStyle()
-                    } else {
-                        ForEach(vm.holdingSmartReports) { rep in
-                            let h = rep.holding
-                            let diag = rep.localDiagnosis
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("\(h.name) \(h.code)")
-                                        .font(.headline)
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.85)
-                                    Spacer()
-                                    Text(rep.status.rawValue)
-                                        .font(.caption.bold())
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(MimiTheme.accentBlue.opacity(0.2))
-                                        .foregroundColor(MimiTheme.accentBlue)
-                                        .cornerRadius(6)
-                                }
-
-                                // 数量、可卖、成本、现价、盈亏、今日盈亏、行情质量
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("持仓 \(h.qty)股 · 可卖 \(rep.availQty)股 · \(rep.holdDays)天")
-                                        Text(rep.dataStatus == "待刷新" || rep.dataStatus == "缺失"
-                                             ? "成本 \(String(format: "%.2f", h.costPrice)) · 现价 --"
-                                             : "成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", rep.currentPrice))")
-                                        Text("行情：\(rep.dataSource) [\(rep.dataStatus)] · \(rep.updatedAt)")
-                                            .foregroundColor(rep.dataStatus == "实时" ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                                    }
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(MimiTheme.textMuted)
-
-                                    Spacer()
-
-                                    VStack(alignment: .trailing, spacing: 2) {
-                                        Text(String(format: "浮盈 %+.2f (%+.2f%%)", rep.floatingPnl, rep.floatingPnlPct))
-                                            .foregroundColor(MimiTheme.pnlColor(rep.floatingPnl))
-                                        Text(String(format: "今日 %+.2f (%+.2f%%)", rep.todayPnl, rep.todayPnlPct))
-                                            .foregroundColor(MimiTheme.pnlColor(rep.todayPnl))
-                                        Text(String(format: "距止损 %.1f%% · 距止盈 %.1f%%", rep.stopLossDistPct, rep.takeProfitDistPct))
-                                            .foregroundColor(MimiTheme.textMuted)
-                                    }
-                                    .font(.caption2.bold().monospacedDigit())
-                                }
-
-                                // 止损止盈与次日操作计划
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("止损：\(String(format: "%.2f", h.stopLoss))")
-                                            .foregroundColor(MimiTheme.stockDown)
-                                        Spacer()
-                                        Text("止盈1：\(String(format: "%.2f", h.takeProfit1))")
-                                            .foregroundColor(MimiTheme.stockUp)
-                                        Spacer()
-                                        Text("止盈2：\(String(format: "%.2f", h.takeProfit2))")
-                                            .foregroundColor(MimiTheme.stockUp)
-                                    }
-                                    .font(.caption.monospacedDigit())
-
-                                    Text("持仓诊断：\(diag.conclusion)")
-                                        .font(.caption)
-                                        .foregroundColor(MimiTheme.okGreen)
-                                    Text("次日计划：\(rep.nextDayPlan)")
-                                        .font(.caption2)
-                                        .foregroundColor(MimiTheme.textMuted)
-                                }
-                                .padding(10)
-                                .background(MimiTheme.bgMain)
-                                .cornerRadius(8)
-
-                                if let aiTxt = vm.holdingAIResults[h.id] {
-                                    Text(aiTxt)
-                                        .font(.caption)
-                                        .foregroundColor(.white)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(MimiTheme.bgElevated)
-                                        .cornerRadius(8)
-                                }
-
-                                HStack(spacing: 8) {
-                                    Button {
-                                        pendingDiagHolding = h
-                                        pendingDiagLocal = diag
-                                        pendingDiagPreview = DeepSeekService.buildHoldingPromptPreview(holding: h, currentPrice: rep.currentPrice, diag: diag)
-                                    } label: {
-                                        if vm.analyzingCodes.contains(h.code) {
-                                            ProgressView().scaleEffect(0.75)
-                                        } else {
-                                            Label("DeepSeek 诊断", systemImage: "sparkles")
-                                        }
-                                    }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(MimiTheme.accentBlue.opacity(0.2))
-                                    .foregroundColor(MimiTheme.accentBlue)
-                                    .cornerRadius(6)
-                                    .disabled(vm.analyzingCodes.contains(h.code))
-
-                                    Button("设止损提醒") {
-                                        vm.addPriceAlert(code: h.code, name: h.name, type: .hitStopLoss, targetPrice: h.stopLoss, note: "持仓止损监控")
-                                    }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 6)
-                                    .background(MimiTheme.border)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(6)
-
-                                    Spacer()
-
-                                    Button("止盈") {
-                                        vm.recordHoldingAction(holdingId: h.id, actionType: "take_profit", price: h.takeProfit1, qty: h.qty)
-                                    }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 6)
-                                    .background(MimiTheme.stockUp.opacity(0.2)).foregroundColor(MimiTheme.stockUp).cornerRadius(6)
-
-                                    Button("止损") {
-                                        vm.recordHoldingAction(holdingId: h.id, actionType: "stop_loss", price: h.stopLoss, qty: h.qty)
-                                    }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 8).padding(.vertical, 6)
-                                    .background(MimiTheme.stockDown.opacity(0.2)).foregroundColor(MimiTheme.stockDown).cornerRadius(6)
-                                }
-                            }
-                            .cardStyle()
-                        }
-                    }
-
-                    if !vm.userActions.isEmpty {
-                        Text("最近个人操作记录")
-                            .font(.subheadline.bold())
-                            .foregroundColor(.white)
-                        ForEach(vm.userActions.prefix(15)) { act in
-                            HStack {
-                                Text("\(act.tradeDate) \(act.code) [\(act.actionType)]")
-                                    .font(.caption)
-                                    .foregroundColor(.white)
-                                Spacer()
-                                Text("\(act.qty)股 @ \(String(format: "%.2f", act.price))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(MimiTheme.textMuted)
-                            }
-                            .padding(10)
-                            .background(MimiTheme.bgCard)
-                            .cornerRadius(8)
-                        }
-                    }
+            VStack(spacing: 0) {
+                Picker("持仓视图", selection: $subTab) {
+                    Text("持仓与强弱榜").tag(0)
+                    Text("交易历史与复盘").tag(1)
                 }
-                .padding(16)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(MimiTheme.bgCard)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        headerControlCard
+                        if let ov = vm.holdingAccountOverview {
+                            accountOverviewCard(ov)
+                        }
+                        if subTab == 0 {
+                            holdingsRankSection
+                        } else {
+                            tradeReviewSection
+                        }
+                    }
+                    .padding(16)
+                }
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
             .navigationTitle("我的持仓")
@@ -236,19 +51,204 @@ struct MyHoldingsView: View {
             .sheet(isPresented: $showAddSheet) {
                 addHoldingSheet
             }
-            .sheet(item: $pendingDiagHolding) { holding in
-                DeepSeekPrivacyConfirmSheet(
-                    title: "确认发送至 DeepSeek 官方云端",
-                    previewText: pendingDiagPreview,
-                    onCancel: { pendingDiagHolding = nil },
-                    onConfirm: {
-                        let localDiag = pendingDiagLocal ?? PositionAdvisorService.diagnose(holding: holding, currentPrice: holding.costPrice, currentDate: vm.todayString)
-                        pendingDiagHolding = nil
-                        Task {
-                            await vm.diagnoseHoldingWithDeepSeek(holding: holding, currentPrice: holding.costPrice, diag: localDiag)
+        }
+    }
+
+    private var headerControlCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("AI 智能持仓管理中心")
+                    .font(.headline).foregroundColor(.white)
+                Spacer()
+                Button {
+                    Task { await vm.refreshHoldingQuotes(forceRefresh: true) }
+                } label: {
+                    if vm.isRefreshingHoldings {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Label("刷新现价", systemImage: "arrow.clockwise")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(MimiTheme.border).foregroundColor(.white).cornerRadius(8)
+                    }
+                }
+                .disabled(vm.isRefreshingHoldings)
+
+                Button { showAddSheet = true } label: {
+                    Label("录入", systemImage: "plus")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
+                }
+            }
+            Text(vm.holdingQuoteStatusText)
+                .font(.caption2)
+                .foregroundColor(vm.holdingQuoteStatusText.contains("失败") ? MimiTheme.warnAmber : MimiTheme.accentBlue)
+        }
+        .cardStyle()
+    }
+
+    private func accountOverviewCard(_ ov: HoldingAccountOverview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("账户总览")
+                    .font(.subheadline.bold()).foregroundColor(.white)
+                Spacer()
+                Text("仓位 \(String(format: "%.1f%%", ov.positionRatioPct)) · 盈\(ov.winningCount)/亏\(ov.losingCount)")
+                    .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+            }
+            Divider().background(MimiTheme.border)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("总资产").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    Text(String(format: "¥%.2f", ov.totalAssets)).font(.headline.bold().monospacedDigit()).foregroundColor(.white)
+                }
+                Spacer()
+                VStack(alignment: .center, spacing: 2) {
+                    Text("今日盈亏").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    Text(String(format: "%+.2f", ov.todayPnl)).font(.subheadline.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(ov.todayPnl))
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("总收益率").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    Text(String(format: "%+.2f%%", ov.totalReturnPct)).font(.headline.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(ov.totalReturnPct))
+                }
+            }
+            HStack {
+                Text(String(format: "市值 %.0f", ov.marketValue))
+                Spacer()
+                Text(String(format: "可用 %.0f", ov.availableCash))
+                Spacer()
+                Text(String(format: "浮盈 %+.0f", ov.totalFloatingPnl))
+                    .foregroundColor(MimiTheme.pnlColor(ov.totalFloatingPnl))
+                Spacer()
+                Text(String(format: "已实现 %+.0f", ov.realizedPnl))
+                    .foregroundColor(MimiTheme.pnlColor(ov.realizedPnl))
+            }
+            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+        }
+        .cardStyle()
+    }
+
+    @ViewBuilder
+    private var holdingsRankSection: some View {
+        if vm.unifiedHoldings.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("当前空仓")
+                    .font(.subheadline.bold()).foregroundColor(MimiTheme.warnAmber)
+                Text("暂无模拟或个人持仓记录。您可在「AI选股」查看 ≥80 分正式精选，或点击右上角「录入」添加个人持仓。")
+                    .font(.caption).foregroundColor(MimiTheme.textMuted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardStyle()
+        } else {
+            // 排行榜排序切换
+            HStack {
+                Text("持仓强弱榜（点击查看详情）")
+                    .font(.caption.bold()).foregroundColor(.white)
+                Spacer()
+                Picker("排序", selection: $vm.holdingRankMode) {
+                    ForEach(HoldingRankMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: vm.holdingRankMode) { _ in
+                    vm.rebuildHoldingCenterState()
+                }
+            }
+
+            ForEach(vm.unifiedHoldings) { item in
+                NavigationLink {
+                    HoldingDetailView(item: item, vm: vm)
+                } label: {
+                    HoldingRowCard(item: item)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tradeReviewSection: some View {
+        if let rev = vm.holdingTradeReview {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("盈亏与复盘统计")
+                    .font(.subheadline.bold()).foregroundColor(.white)
+                Divider().background(MimiTheme.border)
+                HStack {
+                    Text(String(format: "已实现：%+.2f", rev.realizedPnl))
+                        .foregroundColor(MimiTheme.pnlColor(rev.realizedPnl))
+                    Spacer()
+                    Text(String(format: "未实现：%+.2f", rev.unrealizedPnl))
+                        .foregroundColor(MimiTheme.pnlColor(rev.unrealizedPnl))
+                    Spacer()
+                    Text("盈\(rev.winCount) / 亏\(rev.lossCount)")
+                        .foregroundColor(.white)
+                }
+                .font(.caption.bold().monospacedDigit())
+
+                Text(String(format: "信号持仓均表现：T+1 %+.2f%% | T+3 %+.2f%% | T+5 %+.2f%%",
+                            rev.horizon1dAvgPct, rev.horizon3dAvgPct, rev.horizon5dAvgPct))
+                    .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+
+                if !rev.topContributors.isEmpty {
+                    Divider().background(MimiTheme.border)
+                    Text("盈利贡献榜：")
+                        .font(.caption2.bold()).foregroundColor(.white)
+                    ForEach(rev.topContributors, id: \.code) { c in
+                        HStack {
+                            Text("\(c.code) \(c.name)").font(.caption2).foregroundColor(.white)
+                            Spacer()
+                            Text(String(format: "%+.2f 元", c.pnl))
+                                .font(.caption2.bold().monospacedDigit())
+                                .foregroundColor(MimiTheme.pnlColor(c.pnl))
                         }
                     }
-                )
+                }
+            }
+            .cardStyle()
+        }
+
+        Text("成交明细（含买卖理由）")
+            .font(.subheadline.bold()).foregroundColor(.white)
+        if vm.paperTrades.isEmpty {
+            Text("暂无模拟成交记录").font(.caption).foregroundColor(MimiTheme.textMuted).cardStyle()
+        } else {
+            ForEach(vm.paperTrades.prefix(15)) { tr in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("\(tr.name) \(tr.code) · \(tr.qty)股 [\(tr.status)]")
+                            .font(.caption.bold()).foregroundColor(.white)
+                        Spacer()
+                        if let p = tr.pnl {
+                            Text(String(format: "%+.2f", p))
+                                .font(.caption.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(p))
+                        }
+                    }
+                    Text("买理由：\(tr.buyReason.isEmpty ? "量化信号" : tr.buyReason)" + (tr.sellReason.isEmpty ? "" : " | 卖理由：\(tr.sellReason)"))
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                }
+                .padding(10).background(MimiTheme.bgCard).cornerRadius(8)
+            }
+        }
+
+        if !vm.holdingDiagnosisHistory.isEmpty {
+            Text("历史持仓诊断记录")
+                .font(.subheadline.bold()).foregroundColor(.white)
+            ForEach(vm.holdingDiagnosisHistory.prefix(10)) { d in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("\(d.code) \(d.name) · \(d.tag.rawValue)")
+                            .font(.caption.bold()).foregroundColor(MimiTheme.accentBlue)
+                        Spacer()
+                        Text(String(format: "健康分 %.0f", d.healthScore))
+                            .font(.caption2).foregroundColor(.white)
+                    }
+                    Text("\(d.reason)（\(d.modelName) · \(d.analyzedAt)）")
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                }
+                .padding(10).background(MimiTheme.bgCard).cornerRadius(8)
             }
         }
     }
@@ -275,26 +275,22 @@ struct MyHoldingsView: View {
                     }
                 }
                 Section("持仓明细确认") {
-                    TextField("6位股票代码（如 000001）", text: $codeInput)
-                        .keyboardType(.numberPad)
+                    TextField("6位股票代码（如 000001）", text: $codeInput).keyboardType(.numberPad)
                     TextField("股票名称（可选）", text: $nameInput)
-                    TextField("买入/成本价", text: $priceInput)
-                        .keyboardType(.decimalPad)
-                    TextField("持仓股数（如 200）", text: $qtyInput)
-                        .keyboardType(.numberPad)
-                    TextField("备注", text: $notesInput)
+                    TextField("买入/成本价", text: $priceInput).keyboardType(.decimalPad)
+                    TextField("持仓股数（如 200）", text: $qtyInput).keyboardType(.numberPad)
+                    TextField("买入理由/备注", text: $notesInput)
                 }
             }
             .navigationTitle("录入个人持仓")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showAddSheet = false }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddSheet = false } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认保存") {
                         if let p = Double(priceInput), let q = Int(qtyInput) {
                             vm.addUserHolding(code: codeInput, name: nameInput, price: p, qty: q, notes: notesInput)
                             showAddSheet = false
+                            Task { await vm.refreshHoldingQuotes(forceRefresh: true) }
                         }
                     }
                 }
@@ -328,49 +324,60 @@ struct MyHoldingsView: View {
     }
 }
 
-private struct DeepSeekPrivacyConfirmSheet: View {
-    let title: String
-    let previewText: String
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
+private struct HoldingRowCard: View {
+    let item: UnifiedHoldingItem
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("调用 DeepSeek 持仓诊断时，仅将以下必要脱敏行情与仓位参数发送至 DeepSeek 官方云端（api.deepseek.com）：")
-                    .font(.footnote)
-                    .foregroundColor(MimiTheme.textMuted)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(item.sourceKind == "paper" ? "模拟" : "实盘")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(MimiTheme.accentBlue.opacity(0.2))
+                    .foregroundColor(MimiTheme.accentBlue)
+                    .cornerRadius(4)
 
-                ScrollView {
-                    Text(previewText)
-                        .font(.caption.monospaced())
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(MimiTheme.bgCard)
-                        .cornerRadius(10)
-                }
+                Text("\(item.name) \(item.code)")
+                    .font(.subheadline.bold()).foregroundColor(.white)
+                    .lineLimit(1).minimumScaleFactor(0.85)
 
-                HStack(spacing: 12) {
-                    Button("取消", action: onCancel)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(MimiTheme.border)
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
+                Spacer()
 
-                    Button("确认发送诊断", action: onConfirm)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(MimiTheme.accentBlue)
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
-                }
+                Text(item.diagnosisTag.rawValue)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background((item.diagnosisTag == .stopLossRisk ? MimiTheme.stockUp : MimiTheme.okGreen).opacity(0.2))
+                    .foregroundColor(item.diagnosisTag == .stopLossRisk ? MimiTheme.stockUp : MimiTheme.okGreen)
+                    .cornerRadius(5)
             }
-            .padding(16)
-            .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.isDataNormal
+                         ? String(format: "现价 %.2f (%+.2f%%) · 成本 %.2f", item.currentPrice, item.pctChg, item.costPrice)
+                         : String(format: "现价 -- [%@] · 成本 %.2f", item.dataStatus, item.costPrice))
+                        .foregroundColor(.white)
+                    Text("持仓 \(item.qty)股 · 可卖 \(item.availQty)股 · 健康分 \(Int(item.health.totalScore))")
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+                .font(.caption2.monospacedDigit())
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(format: "%+.2f (%+.2f%%)", item.floatingPnl, item.floatingPnlPct))
+                        .foregroundColor(MimiTheme.pnlColor(item.floatingPnl))
+                    Text(String(format: "今日 %+.2f", item.todayPnl))
+                        .foregroundColor(MimiTheme.pnlColor(item.todayPnl))
+                }
+                .font(.caption2.bold().monospacedDigit())
+            }
+
+            if let warn = item.riskWarnings.first {
+                Text("⚠️ \(warn)")
+                    .font(.caption2).foregroundColor(MimiTheme.warnAmber)
+            }
         }
+        .cardStyle()
     }
 }

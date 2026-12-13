@@ -104,4 +104,58 @@ final class MimiQuoteAndHoldingTests: XCTestCase {
         XCTAssertEqual(missing.status, .dataAbnormal)
         XCTAssertEqual(missing.floatingPnl, 0.0)
     }
+
+    // 4. 智能持仓管理中心：账户总览、健康评分、排行榜、复盘与诊断落库
+    func testHoldingCenterOverviewHealthRankReviewAndDiagnosisPersistence() throws {
+        let db = try MimiDatabase(path: ":memory:")
+        let svc = HoldingCenterService(db: db)
+
+        var bars: [DailyBar] = []
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let start = f.date(from: "2026-10-01")!
+        for i in 0..<30 {
+            let d = Calendar.current.date(byAdding: .day, value: i, to: start)!
+            let p = 10.0 + Double(i) * 0.1
+            bars.append(DailyBar(date: f.string(from: d), open: p, high: p * 1.02, low: p * 0.98, close: p, volume: 1_000_000, amount: 3e8, turnover: 4.0, pctChg: 1.0))
+        }
+
+        let q1 = SpotQuote(code: "000001", name: "平安银行", price: 13.5, pctChg: 3.0, change: 0.39, volume: 2_000_000, amount: 6e8, high: 13.6, low: 13.1, open: 13.2, prevClose: 13.11, volumeRatio: 1.6, turnover: 4.0, pe: nil, pb: nil, totalMv: nil, floatMv: nil)
+        let q2 = SpotQuote(code: "600519", name: "贵州茅台", price: 9.4, pctChg: -3.5, change: -0.34, volume: 500_000, amount: 1e8, high: 9.8, low: 9.3, open: 9.7, prevClose: 9.74, volumeRatio: 1.8, turnover: 2.0, pe: nil, pb: nil, totalMv: nil, floatMv: nil)
+
+        let item1 = svc.evaluateUnifiedPosition(
+            holdingId: 1, sourceKind: "paper", code: "000001", name: "平安银行",
+            qty: 200, availQty: 200, frozenQty: 0, costPrice: 12.0, stopLoss: 11.4, takeProfit1: 14.0, takeProfit2: 15.0,
+            buyDate: "2026-12-10", buyReason: "均线多头", quote: q1, bars: bars, sectorRank: 3,
+            currentDate: "2026-12-13", dataSource: "eastmoney", updatedAt: "2026-12-13 14:55:00", dataStatus: "实时"
+        )
+        let item2 = svc.evaluateUnifiedPosition(
+            holdingId: 2, sourceKind: "personal", code: "600519", name: "贵州茅台",
+            qty: 100, availQty: 0, frozenQty: 100, costPrice: 10.0, stopLoss: 9.5, takeProfit1: 11.2, takeProfit2: 12.0,
+            buyDate: "2026-12-13", buyReason: "手动建仓", quote: q2, bars: bars, sectorRank: 25,
+            currentDate: "2026-12-13", dataSource: "eastmoney", updatedAt: "2026-12-13 14:55:00", dataStatus: "实时"
+        )
+
+        XCTAssertGreaterThan(item1.health.totalScore, item2.health.totalScore)
+        XCTAssertEqual(item2.diagnosisTag, .stopLossRisk)
+        XCTAssertEqual(item2.availQty, 0)
+        XCTAssertEqual(item2.frozenQty, 100)
+
+        let ov = svc.buildOverview(paperSummary: nil, items: [item1, item2], dataSource: "eastmoney", updatedAt: "2026-12-13 14:55:00", dataStatus: "实时")
+        XCTAssertEqual(ov.winningCount, 1)
+        XCTAssertEqual(ov.losingCount, 1)
+        XCTAssertGreaterThan(ov.positionRatioPct, 0.0)
+
+        let byRisk = svc.rank(items: [item1, item2], by: .highestRisk)
+        XCTAssertEqual(byRisk.first?.code, "600519")
+
+        svc.saveDiagnosisRecord(HoldingDiagnosisRecord(
+            id: 0, holdingId: 2, code: "600519", name: "贵州茅台", tag: .stopLossRisk,
+            healthScore: item2.health.totalScore, reason: item2.diagnosisReason,
+            riskFactors: "跌破止损", refPrice: 9.4, modelName: "本地规则", analyzedAt: "2026-12-13 14:55:00"
+        ))
+        let hist = svc.listDiagnosisHistory(code: "600519")
+        XCTAssertEqual(hist.count, 1)
+        XCTAssertEqual(hist.first?.tag, .stopLossRisk)
+    }
 }
