@@ -187,8 +187,8 @@ final class MimiDeepSeekTests: XCTestCase {
 
     func testHoldingPrivacyPreviewDoesNotLeakSecrets() {
         let h = UserHoldingRecord(
-            id: 1, code: "002708", name: "光洋股份", buyPrice: 21.48, costPrice: 21.48,
-            qty: 1400, buyDate: "2026-12-10", stopLoss: 20.40, takeProfit1: 22.98, takeProfit2: 24.48,
+            id: 1, code: "002708", name: "光洋股份", buyPrice: 21.48, qty: 1400, buyDate: "2026-12-10",
+            costPrice: 21.48, fees: 0.0, stopLoss: 20.40, takeProfit1: 22.98, takeProfit2: 24.48,
             status: "open", notes: ""
         )
         let diag = PositionAdvisorService.diagnose(holding: h, currentPrice: 21.80, currentDate: "2026-12-13")

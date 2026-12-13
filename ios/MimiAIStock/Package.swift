@@ -11,6 +11,13 @@ let package = Package(
         .target(
             name: "MimiCore",
             path: "Sources",
+            exclude: [
+                "UI",
+                "AppViewModel.swift",
+                "ContentView.swift",
+                "MimiAIStockApp.swift",
+                "Stage0SQLiteStore.swift"
+            ],
             sources: ["Core", "Database", "Data", "Services"]
         ),
         .testTarget(
