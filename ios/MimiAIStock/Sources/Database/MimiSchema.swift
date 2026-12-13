@@ -1,0 +1,359 @@
+import Foundation
+
+/// 严格对齐电脑版 database/db.py::SCHEMA 的 27 张表与 6 个索引
+public enum MimiSchema {
+    public static let expectedTables: [String] = [
+        "account", "ai_analysis", "autopilot_alerts", "backtest_runs", "backtest_trades",
+        "candidates", "cash_ledger", "daily_bars", "data_log", "equity_curve",
+        "events", "index_bars", "intraday_alerts", "kv", "lhb_history",
+        "orders", "positions", "reports", "sector_rank", "signal_history",
+        "stock_industry", "stock_list", "strategy_versions", "trade_calendar", "trades",
+        "user_holdings", "user_trade_actions"
+    ]
+
+    public static let expectedIndexes: [String] = [
+        "idx_bars_code", "idx_intra_date", "idx_orders_status",
+        "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid"
+    ]
+
+    public static let sql: String = """
+    CREATE TABLE IF NOT EXISTS data_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fetched_at TEXT NOT NULL,
+        source TEXT NOT NULL,
+        dataset TEXT NOT NULL,
+        data_type TEXT,
+        rows INTEGER,
+        status TEXT,
+        message TEXT
+    );
+    CREATE TABLE IF NOT EXISTS kv (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS trade_calendar (
+        date TEXT PRIMARY KEY
+    );
+    CREATE TABLE IF NOT EXISTS stock_list (
+        code TEXT PRIMARY KEY,
+        name TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS stock_industry (
+        code TEXT PRIMARY KEY,
+        industry TEXT,
+        source TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS daily_bars (
+        code TEXT NOT NULL,
+        date TEXT NOT NULL,
+        open REAL, high REAL, low REAL, close REAL,
+        volume REAL, amount REAL, turnover REAL, pct_chg REAL,
+        source TEXT, fetched_at TEXT,
+        PRIMARY KEY (code, date)
+    );
+    CREATE TABLE IF NOT EXISTS index_bars (
+        code TEXT NOT NULL,
+        date TEXT NOT NULL,
+        open REAL, high REAL, low REAL, close REAL, volume REAL, amount REAL,
+        source TEXT, fetched_at TEXT,
+        PRIMARY KEY (code, date)
+    );
+    CREATE TABLE IF NOT EXISTS candidates (
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        score REAL,
+        rank INTEGER,
+        close REAL,
+        pct_chg REAL,
+        turnover REAL,
+        amount REAL,
+        sector TEXT,
+        signal INTEGER,
+        details TEXT,
+        created_at TEXT,
+        PRIMARY KEY (trade_date, code)
+    );
+    CREATE TABLE IF NOT EXISTS sector_rank (
+        trade_date TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        pct_chg REAL,
+        net_inflow REAL,
+        up_count INTEGER,
+        down_count INTEGER,
+        leader TEXT,
+        strength REAL,
+        rank INTEGER,
+        created_at TEXT,
+        PRIMARY KEY (trade_date, kind, name)
+    );
+    CREATE TABLE IF NOT EXISTS ai_analysis (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT,
+        code TEXT,
+        name TEXT,
+        provider TEXT,
+        decision TEXT,
+        plan TEXT,
+        facts TEXT,
+        ai_text TEXT,
+        created_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS account (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        initial_capital REAL NOT NULL,
+        cash REAL NOT NULL,
+        frozen REAL NOT NULL,
+        created_at TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS cash_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        change REAL NOT NULL,
+        frozen_change REAL NOT NULL DEFAULT 0,
+        cash_after REAL NOT NULL,
+        frozen_after REAL NOT NULL,
+        ref_type TEXT,
+        ref_id INTEGER,
+        note TEXT
+    );
+    CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        side TEXT NOT NULL,
+        limit_price REAL,
+        qty INTEGER NOT NULL,
+        frozen_amount REAL DEFAULT 0,
+        stop_loss REAL,
+        take_profit REAL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        plan TEXT,
+        updated_at TEXT,
+        note TEXT
+    );
+    CREATE TABLE IF NOT EXISTS trades (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        name TEXT,
+        status TEXT NOT NULL,
+        buy_time TEXT, buy_date TEXT, buy_price REAL, qty INTEGER,
+        buy_fee REAL DEFAULT 0, buy_slippage REAL DEFAULT 0,
+        stop_loss REAL, take_profit REAL, init_stop REAL,
+        sell_time TEXT, sell_date TEXT, sell_price REAL,
+        sell_fee REAL DEFAULT 0, sell_tax REAL DEFAULT 0, sell_slippage REAL DEFAULT 0,
+        pnl REAL, pnl_pct REAL,
+        buy_reason TEXT, sell_reason TEXT,
+        order_id INTEGER,
+        review TEXT
+    );
+    CREATE TABLE IF NOT EXISTS positions (
+        code TEXT PRIMARY KEY,
+        name TEXT,
+        trade_id INTEGER NOT NULL,
+        qty INTEGER NOT NULL,
+        avail_qty INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        buy_price REAL NOT NULL,
+        buy_date TEXT NOT NULL,
+        stop_loss REAL,
+        take_profit REAL,
+        max_hold_days INTEGER,
+        last_price REAL,
+        prev_close REAL,
+        last_update TEXT,
+        hold_days INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS equity_curve (
+        date TEXT PRIMARY KEY,
+        cash REAL, frozen REAL, market_value REAL, total REAL,
+        day_pnl REAL, cum_return REAL, drawdown REAL,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS reports (
+        trade_date TEXT PRIMARY KEY,
+        content TEXT,
+        summary TEXT,
+        created_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT, level TEXT, message TEXT
+    );
+    CREATE TABLE IF NOT EXISTS backtest_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT, params TEXT, metrics TEXT, equity TEXT, note TEXT
+    );
+    CREATE TABLE IF NOT EXISTS backtest_trades (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id INTEGER, code TEXT, name TEXT,
+        signal_date TEXT, buy_date TEXT, buy_price REAL, qty INTEGER,
+        stop_loss REAL, take_profit REAL,
+        sell_date TEXT, sell_price REAL, fees REAL, pnl REAL, pnl_pct REAL, exit_reason TEXT
+    );
+    CREATE TABLE IF NOT EXISTS intraday_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        phase TEXT,
+        code TEXT NOT NULL,
+        name TEXT,
+        price REAL,
+        pct_chg REAL,
+        amount REAL,
+        turnover REAL,
+        sector TEXT,
+        alert_type TEXT NOT NULL,
+        score REAL,
+        reason TEXT,
+        risk_hint TEXT,
+        source TEXT,
+        data_status TEXT,
+        price_t1 REAL, price_t3 REAL, price_t5 REAL,
+        ret_t1 REAL, ret_t3 REAL, ret_t5 REAL,
+        tracked_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS signal_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        sector TEXT,
+        rank INTEGER,
+        score REAL,
+        sub_scores TEXT,
+        price REAL,
+        amount REAL,
+        pct_chg REAL,
+        entry_low REAL,
+        entry_high REAL,
+        stop_loss REAL,
+        take_profit REAL,
+        hold_days INTEGER DEFAULT 5,
+        reason TEXT,
+        risk_hint TEXT,
+        no_buy_reason TEXT,
+        strategy_ver TEXT DEFAULT 'v2.0',
+        data_source TEXT,
+        data_time TEXT,
+        created_at TEXT,
+        ret_1d REAL, ret_3d REAL, ret_5d REAL,
+        max_gain_5d REAL, max_dd_5d REAL,
+        hit_tp INTEGER DEFAULT 0,
+        hit_sl INTEGER DEFAULT 0,
+        hit_limit_up INTEGER DEFAULT 0,
+        hit_limit_down INTEGER DEFAULT 0,
+        suspended_days INTEGER DEFAULT 0,
+        entry_valid INTEGER,
+        track_status TEXT DEFAULT 'pending',
+        tracked_at TEXT,
+        UNIQUE(trade_date, code)
+    );
+    CREATE TABLE IF NOT EXISTS strategy_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        reason TEXT,
+        params TEXT NOT NULL,
+        backtest_metrics TEXT,
+        note TEXT
+    );
+    CREATE TABLE IF NOT EXISTS user_holdings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        name TEXT,
+        buy_price REAL NOT NULL,
+        qty INTEGER NOT NULL,
+        buy_date TEXT NOT NULL,
+        cost_price REAL NOT NULL,
+        fees REAL DEFAULT 0,
+        strategy_name TEXT DEFAULT '短线精选(1~5日)',
+        stop_loss REAL,
+        take_profit1 REAL,
+        take_profit2 REAL,
+        trailing_stop REAL,
+        invalid_price REAL,
+        plan_days INTEGER DEFAULT 5,
+        status TEXT DEFAULT 'open',
+        notes TEXT,
+        created_at TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS autopilot_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        category TEXT,
+        state_from TEXT,
+        state_to TEXT,
+        conclusion TEXT,
+        price_ref REAL,
+        reason TEXT,
+        trigger_cond TEXT,
+        reverse_cond TEXT,
+        risk_hint TEXT,
+        next_step TEXT,
+        data_source TEXT,
+        data_time TEXT,
+        data_status TEXT,
+        read_flag INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS user_trade_actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        holding_id INTEGER NOT NULL,
+        ts TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        action_type TEXT NOT NULL,
+        price REAL NOT NULL,
+        qty INTEGER NOT NULL,
+        fees REAL DEFAULT 0,
+        realized_pnl REAL,
+        realized_pnl_pct REAL,
+        reason TEXT,
+        advice_snapshot TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_actions_hid ON user_trade_actions(holding_id, id);
+    CREATE TABLE IF NOT EXISTS lhb_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT,
+        close REAL,
+        pct_chg REAL,
+        amount REAL,
+        buy_amt REAL,
+        sell_amt REAL,
+        net_buy REAL,
+        reason TEXT,
+        comment TEXT,
+        buy_seats TEXT,
+        sell_seats TEXT,
+        inst_net REAL DEFAULT 0,
+        conclusion TEXT,
+        analysis_text TEXT,
+        data_source TEXT,
+        fetched_at TEXT,
+        ret_1d REAL,
+        ret_3d REAL,
+        ret_5d REAL,
+        track_status TEXT DEFAULT 'pending',
+        UNIQUE(trade_date, code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_bars_code ON daily_bars(code, date);
+    CREATE INDEX IF NOT EXISTS idx_trades_status ON trades(status);
+    CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, trade_date);
+    CREATE INDEX IF NOT EXISTS idx_sig_hist_date ON signal_history(trade_date, rank);
+    CREATE INDEX IF NOT EXISTS idx_intra_date ON intraday_alerts(trade_date, ts);
+    """
+}

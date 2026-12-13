@@ -5,10 +5,10 @@
 *.sqlite
 *.sqlite3
 *.zip
-database/
-backups/
-logs/
-reports/output/
+/database/
+/backups/
+/logs/
+/reports/output/
 config/settings.json
 .env
 *.pem
