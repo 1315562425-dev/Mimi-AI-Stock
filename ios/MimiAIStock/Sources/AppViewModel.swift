@@ -11,6 +11,9 @@ final class AppViewModel: ObservableObject {
     let signalTracker: SignalTrackerService?
     let paperEngine: PaperTradingEngine?
     let positionAdvisor: PositionAdvisorService?
+    let intradayMonitor: IntradayMonitorService?
+    let lhbService: LHBAnalyzerService?
+    let reviewService: DailyReviewService?
 
     @Published var initError: String = ""
     @Published var healthItems: [HealthCheckItem] = []
@@ -38,6 +41,16 @@ final class AppViewModel: ObservableObject {
     @Published var userHoldings: [UserHoldingRecord] = []
     @Published var userActions: [UserTradeActionRecord] = []
 
+    // Batch D 状态
+    @Published var intradayAlerts: [IntradayAlertItem] = []
+    @Published var intradayMessage: String = ""
+    @Published var lhbRecords: [LHBHistoryRecord] = []
+    @Published var lhbError: String = ""
+    @Published var abcOutcomes: [BacktestOutcome] = []
+    @Published var isBacktesting: Bool = false
+    @Published var evalReport: StrategyEvaluationReport? = nil
+    @Published var dailyReviewMarkdown: String = ""
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -55,6 +68,9 @@ final class AppViewModel: ObservableObject {
             let tracker = SignalTrackerService(repo: repository, db: database)
             let paper = PaperTradingEngine(db: database)
             let advisor = PositionAdvisorService(db: database)
+            let monitor = IntradayMonitorService(repo: repository, db: database)
+            let lhb = LHBAnalyzerService(db: database)
+            let review = DailyReviewService(db: database, repo: repository, paper: paper)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -63,9 +79,13 @@ final class AppViewModel: ObservableObject {
             self.signalTracker = tracker
             self.paperEngine = paper
             self.positionAdvisor = advisor
+            self.intradayMonitor = monitor
+            self.lhbService = lhb
+            self.reviewService = review
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             refreshBatchCState()
+            refreshBatchDState()
         } catch {
             self.db = nil
             self.repo = nil
@@ -75,6 +95,9 @@ final class AppViewModel: ObservableObject {
             self.signalTracker = nil
             self.paperEngine = nil
             self.positionAdvisor = nil
+            self.intradayMonitor = nil
+            self.lhbService = nil
+            self.reviewService = nil
             self.initError = error.localizedDescription
         }
     }
@@ -220,6 +243,65 @@ final class AppViewModel: ObservableObject {
         guard let positionAdvisor else { return }
         _ = positionAdvisor.recordAction(holdingId: holdingId, actionType: actionType, price: price, qty: qty, tradeDate: todayString)
         refreshBatchCState()
+        refreshLocalDiagnostics()
+    }
+
+    // MARK: - Batch D: 盘中、龙虎榜、回测ABC、评估与复盘
+    func refreshBatchDState() {
+        if let intradayMonitor {
+            intradayAlerts = intradayMonitor.recentAlerts()
+        }
+        if let lhbService {
+            lhbRecords = lhbService.queryHistory()
+        }
+        if let reviewService {
+            dailyReviewMarkdown = reviewService.latestReport() ?? ""
+        }
+        if let paperSummary {
+            evalReport = StrategyEvaluator.evaluate(signals: signalHistory, paperSummary: paperSummary)
+        }
+    }
+
+    func runIntradayScan(simTest: Bool) async {
+        guard let intradayMonitor else { return }
+        let res = await intradayMonitor.scan(simTest: simTest)
+        intradayAlerts = res.alerts
+        intradayMessage = res.message
+        refreshLocalDiagnostics()
+    }
+
+    func fetchLHB() async {
+        guard let lhbService else { return }
+        let res = await lhbService.fetchLatest()
+        lhbRecords = res.items
+        lhbError = res.error
+        refreshLocalDiagnostics()
+    }
+
+    func runABCBacktest() async {
+        guard let repo else { return }
+        isBacktesting = true
+        defer { isBacktesting = false }
+
+        // 使用主流样本股真实一年前复权日线执行无未来函数回测
+        let sampleCodes = [("000001", "平安银行"), ("600519", "贵州茅台"), ("300750", "宁德时代"), ("600036", "招商银行"), ("002594", "比亚迪")]
+        var universe: [StockInput] = []
+        for (c, n) in sampleCodes {
+            let (bars, _, _) = await repo.getHist(code: c, days: 250)
+            if bars.count >= 30 {
+                universe.append(StockInput(code: c, name: n, bars: bars))
+            }
+        }
+        if !universe.isEmpty {
+            abcOutcomes = BacktestEngine.compareABC(universe: universe)
+        }
+    }
+
+    func generateDailyReview() {
+        guard let reviewService else { return }
+        dailyReviewMarkdown = reviewService.generate()
+        refreshBatchCState()
+        refreshBatchDState()
         refreshLocalDiagnostics()
     }
 }

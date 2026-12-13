@@ -56,9 +56,9 @@ struct ContentView: View {
                     Label("交易记录", systemImage: "list.bullet.rectangle")
                 }
 
-            SettingsView(vm: vm, auto: vm.automation, stage0Store: stage0Store)
+            QuantLabView(vm: vm, stage0Store: stage0Store)
                 .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
+                    Label("量化与设置", systemImage: "slider.horizontal.3")
                 }
         }
         .tint(MimiTheme.accentBlue)
@@ -267,14 +267,13 @@ private struct PlaceholderModuleView: View {
     }
 }
 
-private struct SettingsView: View {
+struct SettingsBodyView: View {
     @ObservedObject var vm: AppViewModel
     var auto: MarketAutomationService?
     @ObservedObject var stage0Store: Stage0SQLiteStore
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     // 1. 行情自动化设置
                     if let auto {
@@ -395,9 +394,6 @@ private struct SettingsView: View {
                 .padding(16)
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle("设置与数据")
-            .navigationBarTitleDisplayMode(.inline)
-        }
     }
 }
 

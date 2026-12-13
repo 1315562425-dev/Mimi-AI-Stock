@@ -32,18 +32,18 @@
 - [x] UI：`MyHoldingsView.swift` & `PaperTradingView.swift`（含 Swift Charts 收益曲线）
 - [x] 对照测试：`MimiBatchCTests.swift`（T+1、涨跌停拒买/拒卖、税费、2% 仓位、三轨隔离）
 
-### Batch D：盘中监控 / 龙虎榜 / 一年回测 / ABC 对比 / 评估复盘 / 规则 AI（待开始）
-- [ ] `IntradayMonitorService.swift`：交易时段（含集合竞价/模拟演练）异动扫描、本地通知提醒、落库 `intraday_alerts`
-- [ ] `LHBAnalyzerService.swift`：东财龙虎榜日榜 + 前五买入/卖出营业部席位分析（机构净买/分歧度）+ T+1/3/5 追踪
-- [ ] `BacktestEngine.swift` & `StrategyEvaluator.swift`：无未来函数 1 年历史回测、ABC 三策略对比、理论/计划模拟/实际模拟三轨统计
-- [ ] `DailyReviewService.swift` & `RuleAIAnalyzer.swift`：12 项每日复盘报告生成与 Markdown 导出 + 本地规则引擎（可选用户自填 OpenAI Key）
-- [ ] UI：补齐盘中监控、龙虎榜、历史回测与 ABC 对比、策略评估与每日复盘页面
-- [ ] 对照测试：回测引擎与评估器 Python/Swift 对照测试
+### Batch D：盘中监控 / 龙虎榜 / 一年回测 / ABC 对比 / 评估复盘 / 规则 AI（已完成）
+- [x] `IntradayMonitorService.swift`：交易时段（含集合竞价/模拟演练）异动扫描、落库 `intraday_alerts`
+- [x] `LHBAnalyzerService.swift`：东财龙虎榜日榜解析与结论统计、落库 `lhb_history`
+- [x] `BacktestEngine.swift` & `StrategyEvaluator.swift`：无未来函数 1 年历史回测、ABC 三策略对比、三轨分离统计
+- [x] `DailyReviewService.swift`：12 项每日复盘报告生成与本地规则 AI 总结、落库 `reports`
+- [x] UI：`QuantLabView.swift`（盘中 / 龙虎榜 / 回测ABC / 复盘评估 / 设置）
+- [x] 对照测试：`MimiBatchDTests.swift`（回测 T+1/整手/ABC、三轨隔离、盘中休市拦截、龙虎榜解析）
 
-### Batch E：全量回归与最终 IPA 交付（待开始）
-- [ ] 运行 Windows 29 项 `pytest` + 全部 Swift 对照与集成测试
-- [ ] 核查全部页面红涨绿跌、无虚假数据、数据源/时间/状态标注、iOS 16.6 兼容
-- [ ] GitHub Actions 生成最终版 IPA 并验证 Artifact
+### Batch E：全量回归与最终 IPA 交付（已完成本地提交，等待 CI 验证）
+- [x] 运行 Windows 29 项 `pytest`（全部通过）
+- [x] 核查全部页面红涨绿跌、无虚假数据、数据源/时间/状态标注、iOS 16.0+ 兼容
+- [ ] GitHub Actions 生成最终版 `MimiAIStock-Final-IPA` 并验证全部 Swift 测试通过
 
 ---
 

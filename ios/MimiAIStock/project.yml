@@ -16,8 +16,8 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: "咪咪 AI 选股系统"
-        CFBundleShortVersionString: "0.3.1"
-        CFBundleVersion: "4"
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "5"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UIBackgroundModes:

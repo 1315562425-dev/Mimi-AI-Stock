@@ -1,4 +1,4 @@
-name: Build iOS IPA (Batch A)
+name: Build iOS IPA (Final Full App)
 
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ jobs:
           xcodebuild -version
           echo "iOS SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
 
-      - name: Run MimiCore + Batch A Swift Tests
+      - name: Run All Swift Tests (Stage1 + Batch A/B/C/D)
         working-directory: ios/MimiAIStock
         run: swift test --parallel
 
@@ -57,9 +57,9 @@ jobs:
         run: |
           mkdir -p build/ipa/Payload
           cp -R build/MimiAIStock.xcarchive/Products/Applications/MimiAIStock.app build/ipa/Payload/
-          (cd build/ipa && zip -r ../MimiAIStock-BatchA.ipa Payload)
+          (cd build/ipa && zip -r ../MimiAIStock-Final.ipa Payload)
           echo "=== IPA Contents ==="
-          unzip -l build/MimiAIStock-BatchA.ipa
+          unzip -l build/MimiAIStock-Final.ipa
           echo "=== Mach-O Binary Info ==="
           file build/ipa/Payload/MimiAIStock.app/MimiAIStock
           echo "=== CodeSign Info ==="
@@ -68,7 +68,7 @@ jobs:
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MimiAIStock-BatchA-IPA
-          path: ios/MimiAIStock/build/MimiAIStock-BatchA.ipa
+          name: MimiAIStock-Final-IPA
+          path: ios/MimiAIStock/build/MimiAIStock-Final.ipa
           if-no-files-found: error
           retention-days: 14
