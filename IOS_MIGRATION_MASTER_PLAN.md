@@ -40,10 +40,10 @@
 - [x] UI：`QuantLabView.swift`（盘中 / 龙虎榜 / 回测ABC / 复盘评估 / 设置）
 - [x] 对照测试：`MimiBatchDTests.swift`（回测 T+1/整手/ABC、三轨隔离、盘中休市拦截、龙虎榜解析）
 
-### Batch E：全量回归与最终 IPA 交付（已完成本地提交，等待 CI 验证）
-- [x] 运行 Windows 29 项 `pytest`（全部通过）
+### Batch E：全量回归与最终 IPA 交付（已完成，CI Run #10 通过）
+- [x] 运行 Windows 29 项 `pytest`（`29 passed in 1.19s`）
 - [x] 核查全部页面红涨绿跌、无虚假数据、数据源/时间/状态标注、iOS 16.0+ 兼容
-- [ ] GitHub Actions 生成最终版 `MimiAIStock-Final-IPA` 并验证全部 Swift 测试通过
+- [x] GitHub Actions Run #10 (`8817f62`) 全部 Swift 测试通过并成功生成 **`MimiAIStock-Final-IPA`**（待您使用 TrollStore 在 iPhone 13 Pro Max / iOS 16.6 上最终真机验收）
 
 ---
 
