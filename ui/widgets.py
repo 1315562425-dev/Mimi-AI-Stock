@@ -7,7 +7,16 @@ import pandas as pd
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QFrame, QHeaderView, QLabel, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QFrame,
+    QHeaderView,
+    QLabel,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
 
 from ui.theme import COLOR_DOWN, COLOR_FLAT, COLOR_UP
 
@@ -35,27 +44,26 @@ class StatCard(QFrame):
     def __init__(self, title: str, value: str = "--", sub: str = ""):
         super().__init__()
         self.setObjectName("Card")
-        self.setMinimumWidth(110)
+        self.setMinimumWidth(100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(4)
+        lay.setContentsMargins(12, 9, 12, 9)
+        lay.setSpacing(3)
         self.lbl_title = QLabel(title)
         self.lbl_title.setObjectName("Muted")
         self.lbl_val = QLabel(value)
-        self.lbl_val.setStyleSheet("font-size: 18px; font-weight: bold;")
+        self.lbl_val.setStyleSheet("font-size: 17px; font-weight: bold; color: #f8fafc;")
         self.lbl_sub = QLabel(sub)
         self.lbl_sub.setObjectName("Muted")
+        self.lbl_sub.setWordWrap(True)
         lay.addWidget(self.lbl_title)
         lay.addWidget(self.lbl_val)
         lay.addWidget(self.lbl_sub)
 
     def set_data(self, value: str, sub: str = "", color: str | None = None) -> None:
         self.lbl_val.setText(value)
-        if color:
-            self.lbl_val.setStyleSheet(f"font-size: 18px; font-weight: bold; color: {color};")
-        else:
-            self.lbl_val.setStyleSheet("font-size: 18px; font-weight: bold; color: #f0f6fc;")
+        c = color or "#f8fafc"
+        self.lbl_val.setStyleSheet(f"font-size: 17px; font-weight: bold; color: {c};")
         self.lbl_sub.setText(sub)
 
 
@@ -74,6 +82,9 @@ def fill_table(table: QTableWidget, df: pd.DataFrame, columns: list[tuple[str, s
     color_cols = color_cols or set()
     wan_cols = wan_cols or set()
     table.setSortingEnabled(False)
+    table.setAlternatingRowColors(True)
+    table.verticalHeader().setVisible(False)
+    table.verticalHeader().setDefaultSectionSize(28)
     table.clearContents()
     table.setColumnCount(len(columns))
     table.setHorizontalHeaderLabels([h for _, h in columns])
@@ -116,7 +127,7 @@ def fill_table(table: QTableWidget, df: pd.DataFrame, columns: list[tuple[str, s
     table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    table.horizontalHeader().setMinimumSectionSize(72)
+    table.horizontalHeader().setMinimumSectionSize(68)
     table.resizeColumnsToContents()
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     table.horizontalHeader().setStretchLastSection(True)
@@ -125,10 +136,10 @@ def fill_table(table: QTableWidget, df: pd.DataFrame, columns: list[tuple[str, s
 class EquityChart(pg.PlotWidget):
     def __init__(self, title: str = "累计收益曲线 (%)"):
         super().__init__()
-        self.setBackground("#0d1117")
-        self.showGrid(x=True, y=True, alpha=0.2)
-        self.setTitle(title, color="#8b949e", size="11pt")
-        self.setLabel("left", "%", color="#8b949e")
+        self.setBackground("#0b0f19")
+        self.showGrid(x=True, y=True, alpha=0.18)
+        self.setTitle(title, color="#94a3b8", size="10pt")
+        self.setLabel("left", "%", color="#94a3b8")
         self._dates: list[str] = []
 
     def plot_series(self, dates: list[str], values: list[float]) -> None:
@@ -141,7 +152,7 @@ class EquityChart(pg.PlotWidget):
         line_color = COLOR_UP if last_v > 0 else (COLOR_DOWN if last_v < 0 else COLOR_FLAT)
         pen = pg.mkPen(color=line_color, width=2)
         self.plot(x, values, pen=pen, symbol="o", symbolSize=4, symbolBrush=line_color)
-        self.addLine(y=0, pen=pg.mkPen(color="#30363d", style=pg.QtCore.Qt.PenStyle.DashLine))
+        self.addLine(y=0, pen=pg.mkPen(color="#334155", style=pg.QtCore.Qt.PenStyle.DashLine))
         if dates:
             step = max(1, len(dates) // 6)
             ticks = [(i, dates[i]) for i in range(0, len(dates), step)]

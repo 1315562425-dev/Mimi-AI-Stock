@@ -37,36 +37,38 @@ def test_main_window_9_pages_and_responsive():
     win.show()
 
     expected_nav = [
-        "1. 首页", "2. 股票推荐", "3. 我的持仓", "4. 交易记录", "5. 盘中监控",
-        "6. 历史回测", "7. 龙虎榜", "8. 市场分析", "9. 系统设置",
+        "1. 首页", "2. AI选股", "3. 我的持仓", "4. 模拟交易", "5. 策略评估", "6. 系统设置",
     ]
-    assert win.stack.count() == 9
-    assert [win.nav.item(i).text() for i in range(9)] == expected_nav
+    assert win.stack.count() == 6
+    assert [win.nav.item(i).text() for i in range(6)] == expected_nav
 
-    # 验证合并标签页完整性
-    assert win.tab_recommend.count() == 2
-    assert win.tab_holdings.count() == 2
-    assert win.tab_trades.count() == 2
-    assert win.tab_backtest.count() == 2
-    assert win.tab_market.count() == 4
+    # 验证精简合并标签页完整性
+    assert win.tab_recommend.count() == 3
+    assert win.tab_holdings.count() == 3
+    assert win.tab_trades.count() == 3
+    assert win.tab_eval.count() == 4
 
-    # 验证 1024x768, 1366x768, 1920x1080 窗口缩放
-    for w, h in ((1024, 768), (1366, 768), (1920, 1080)):
+    # 验证后台量化引擎（板块/龙虎榜/盘中监控）完整保留
+    assert hasattr(win, "sectors") and hasattr(win, "lhb") and hasattr(win, "intraday")
+
+    # 验证 860x560, 1024x768, 1366x768, 1920x1080 窗口缩放
+    for w, h in ((860, 560), (1024, 768), (1366, 768), (1920, 1080)):
         win.resize(w, h)
         assert win.width() == w and win.height() == h
 
     # 验证左侧导航栏折叠与展开
     assert win.nav.isVisible()
     win.toggle_sidebar()
-    assert not win.nav.isVisible() and win.left_panel.width() == 44
+    assert not win.nav.isVisible() and win.left_panel.width() == 48
     win.toggle_sidebar()
-    assert win.nav.isVisible() and win.left_panel.width() == 185
+    assert win.nav.isVisible() and win.left_panel.width() == 180
 
-    # 验证 9 个页面均可切换且包裹 QScrollArea
-    for i in range(9):
+    # 验证 6 个页面均可切换且包裹 QScrollArea，顶部标题同步更新
+    for i in range(6):
         win.nav.setCurrentRow(i)
         assert win.stack.currentIndex() == i
         assert isinstance(win.stack.currentWidget(), QScrollArea)
+        assert win.lbl_top_title.text() == win._page_titles[i]
 
     win.close()
     db.close()

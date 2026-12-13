@@ -54,17 +54,17 @@ class StockRecommendationPage(QWidget):
 
         # 顶部：标题 + 按钮
         hdr = QHBoxLayout()
-        t = QLabel("股票推荐 · 每日精选（100分实验评分 · 目标 3~5 只）")
+        t = QLabel("AI 选股 · 每日精选（≥80分正式精选 · 不足允许空仓）")
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch()
 
-        btn_all = QPushButton("查看全部候选股票 →")
+        btn_all = QPushButton("全部候选列表 →")
         if self.open_all_cb:
             btn_all.clicked.connect(self.open_all_cb)
         hdr.addWidget(btn_all)
 
-        btn = QPushButton("刷新精选卡片")
+        btn = QPushButton("刷新精选")
         btn.setObjectName("PrimaryBtn")
         btn.clicked.connect(self.refresh)
         hdr.addWidget(btn)
@@ -72,6 +72,7 @@ class StockRecommendationPage(QWidget):
 
         # 顶部状态卡片条：市场环境 / 今日精选数量 / 数据更新时间 / 数据质量状态
         top_cards = QHBoxLayout()
+        top_cards.setSpacing(10)
         self.c_mkt = StatCard("市场环境")
         self.c_cnt = StatCard("今日精选数量")
         self.c_time = StatCard("数据更新时间")
@@ -85,14 +86,17 @@ class StockRecommendationPage(QWidget):
 
         card_panel = QWidget()
         cp_lay = QVBoxLayout(card_panel)
-        cp_lay.setContentsMargins(0, 0, 0, 0)
-        self.lbl_formal_hdr = QLabel("正式精选（≥80分 · 最多5只，不足不凑数）")
-        self.lbl_formal_hdr.setStyleSheet("font-weight:bold; color:#58a6ff; padding:2px 0;")
+        cp_lay.setContentsMargins(0, 4, 0, 0)
+        cp_lay.setSpacing(6)
+        self.lbl_formal_hdr = QLabel("★ 正式精选（≥80分 · 最多5只，不足不凑数）")
+        self.lbl_formal_hdr.setStyleSheet("font-weight:bold; color:#60a5fa; padding:2px 0;")
         cp_lay.addWidget(self.lbl_formal_hdr)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setMinimumHeight(190)
+        self.scroll.setMinimumHeight(230)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.cards_container = QWidget()
         self.cards_layout = QHBoxLayout(self.cards_container)
@@ -101,12 +105,12 @@ class StockRecommendationPage(QWidget):
         self.scroll.setWidget(self.cards_container)
         cp_lay.addWidget(self.scroll, 1)
 
-        self.lbl_backup_hdr = QLabel("候补观察区（75~79分 · 仅作备选参考，不冒充正式精选）")
-        self.lbl_backup_hdr.setStyleSheet("font-weight:bold; color:#d29922; padding:2px 0;")
+        self.lbl_backup_hdr = QLabel("◇ 候补观察区（75~79分 · 仅作备选参考，不冒充正式精选）")
+        self.lbl_backup_hdr.setStyleSheet("font-weight:bold; color:#f59e0b; padding:2px 0;")
         cp_lay.addWidget(self.lbl_backup_hdr)
         self.tbl_backup = QTableWidget()
-        self.tbl_backup.setMinimumHeight(80)
-        self.tbl_backup.setMaximumHeight(160)
+        self.tbl_backup.setMinimumHeight(85)
+        self.tbl_backup.setMaximumHeight(165)
         self.tbl_backup.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_backup.currentCellChanged.connect(self._on_select_backup)
         cp_lay.addWidget(self.tbl_backup)
@@ -274,30 +278,32 @@ class StockRecommendationPage(QWidget):
 
         for idx, p in enumerate(picks):
             card = QFrame()
-            card.setObjectName("Card")
-            card.setMinimumWidth(250)
-            card.setMaximumWidth(320)
+            card.setObjectName("CardElevated")
+            card.setMinimumWidth(275)
+            card.setMaximumWidth(350)
             cl = QVBoxLayout(card)
             cl.setContentsMargins(12, 10, 12, 10)
             cl.setSpacing(6)
 
+            # 顶部：股票名称、代码、等级
             top = QHBoxLayout()
-            title = QLabel(f"#{p['rank']}  {p['name']} ({p['code']})")
-            title.setStyleSheet("font-size:14px; font-weight:bold; color:#f0f6fc;")
-            grade_lbl = QLabel(p["grade"])
-            gcol = COLOR_UP if p["score"] >= 90 else ("#58a6ff" if p["score"] >= 85 else "#d29922")
+            title = QLabel(f"#{p['rank']} {p['name']} ({p['code']})")
+            title.setStyleSheet("font-size:14px; font-weight:bold; color:#f8fafc;")
+            grade_lbl = QLabel(f"{p['grade']} · {p.get('sector','--')}")
+            gcol = COLOR_UP if p["score"] >= 90 else ("#60a5fa" if p["score"] >= 85 else COLOR_WARN)
             grade_lbl.setStyleSheet(f"color:{gcol}; font-weight:bold; font-size:12px;")
             top.addWidget(title)
             top.addStretch()
             top.addWidget(grade_lbl)
             cl.addLayout(top)
 
+            # 现价、涨跌幅、量化评分
             sc_row = QHBoxLayout()
             p_col = COLOR_UP if p["pct_chg"] > 0 else (COLOR_DOWN if p["pct_chg"] < 0 else COLOR_FLAT)
-            lbl_p = QLabel(f"现价 {p['price']:.2f} 元 ({p['pct_chg']:+.2f}%)")
-            lbl_p.setStyleSheet(f"color:{p_col}; font-weight:bold;")
-            lbl_s = QLabel(f"{p['score']:.1f} 分")
-            lbl_s.setStyleSheet("font-size:16px; font-weight:bold; color:#60a5fa;")
+            lbl_p = QLabel(f"{p['price']:.2f} 元  ({p['pct_chg']:+.2f}%)")
+            lbl_p.setStyleSheet(f"color:{p_col}; font-weight:bold; font-size:14px;")
+            lbl_s = QLabel(f"量化 {p['score']:.1f} 分")
+            lbl_s.setStyleSheet("font-size:14px; font-weight:bold; color:#60a5fa;")
             sc_row.addWidget(lbl_p)
             sc_row.addStretch()
             sc_row.addWidget(lbl_s)
@@ -309,45 +315,51 @@ class StockRecommendationPage(QWidget):
             cl.addWidget(bar)
 
             st_col = COLOR_UP if p["state_code"] == "C" else (COLOR_DOWN if p["state_code"] == "F" else COLOR_WARN)
-            st_lbl = QLabel(f"状态：{p['state_code']}:{p['state_label']} · {p['hold_days']}")
+            st_lbl = QLabel(f"状态：{p['state_code']}:{p['state_label']} · {p['hold_days']} · {p['conclusion'][:20]}")
             st_lbl.setStyleSheet(f"color:{st_col}; font-size:12px; font-weight:bold;")
+            st_lbl.setWordWrap(True)
             cl.addWidget(st_lbl)
 
+            # 交易计划 + 必须保留的风险提示
+            risk_short = str(p.get("risk_hint") or "注意控制仓位与止损")
             prices = QLabel(
                 f"买入区间：{p['entry_low']} ~ {p['entry_high']} 元\n"
-                f"止盈1：{p['tp1']} | 止盈2：{p['tp2']} | 止损：{p['stop_loss']}"
+                f"止损：{p['stop_loss']} 元  |  止盈1：{p['tp1']}  |  止盈2：{p['tp2']}\n"
+                f"风险提示：{risk_short[:56]}"
             )
-            prices.setStyleSheet("font-size:12px; color:#e6edf3; background-color:#0d1117; padding:6px; border-radius:4px;")
+            prices.setStyleSheet("font-size:12px; color:#cbd5e1; background-color:#0b0f19; padding:7px; border-radius:6px;")
+            prices.setWordWrap(True)
             cl.addWidget(prices)
 
-            why = QLabel("理由：" + ("、".join(p["bonus_reasons"][:2]) or "综合达标"))
+            why = QLabel("加分依据：" + ("、".join(p["bonus_reasons"][:3]) or "综合达标"))
             why.setObjectName("Muted")
             why.setWordWrap(True)
-            why.setVisible(False)  # 默认只展示核心信息，可展开
+            why.setVisible(False)
             cl.addWidget(why)
 
-            # 独立「大模型分析」区域（不修改量化评分/止损/仓位，默认折叠保持卡片简洁）
+            # 独立「大模型分析」区域（默认折叠，点击展开查看模型名/时间/耗时/缓存/一致性）
             ai_cmp = p.get("ai_compare") or {}
             ai_avail = bool(ai_cmp.get("ai_available", False))
             if ai_avail:
                 ai_dec = ai_cmp.get("ai_decision", "--")
                 ai_align = ai_cmp.get("alignment", "--")
-                ai_col = COLOR_UP if ai_dec == "买入" else ("#f85149" if ai_cmp.get("major_risk") else COLOR_WARN)
-                warn_tag = " · ⚠️风险" if ai_cmp.get("major_risk") else ""
-                ai_badge_txt = f"大模型：{ai_dec} | {ai_align}{warn_tag}"
+                ai_col = COLOR_UP if ai_dec == "买入" else (COLOR_UP if ai_cmp.get("major_risk") else COLOR_WARN)
+                warn_tag = " · ⚠️重大风险" if ai_cmp.get("major_risk") else ""
+                ai_badge_txt = f"AI独立判断：{ai_dec} | {ai_align}{warn_tag}"
                 d = ai_cmp.get("ai_detail") or {}
-                cache_tag = "缓存" if ai_cmp.get("cached") else "新分析"
+                cache_tag = "命中缓存" if ai_cmp.get("cached") else "实时调用"
                 div_note = f"\n分歧原因：{d.get('bull_and_risks', '')}" if "分歧" in ai_align else ""
                 caution_note = "\n⚠️ AI意见偏谨慎，请勿盲目追高。" if ai_dec in ("观望", "回避") else ""
                 ai_body_txt = (
                     f"量化：{p['score']:.1f}分({p['conclusion'][:16]})\n"
                     f"AI判断：{ai_dec} | 一致性：{ai_align}{div_note}{caution_note}\n"
                     f"主要风险：{ai_cmp.get('major_risk_note', '')}\n"
-                    f"模型：{ai_cmp.get('model_name')} | 时间：{ai_cmp.get('generated_at')} | 耗时：{ai_cmp.get('elapsed_ms', 0)}ms | {cache_tag}"
+                    f"模型：{ai_cmp.get('model_name')} | 时间：{ai_cmp.get('generated_at')}\n"
+                    f"耗时：{ai_cmp.get('elapsed_ms', 0)}ms | 缓存：{cache_tag}"
                 )
             else:
-                ai_col = "#8b949e"
-                ai_badge_txt = "大模型：AI暂不可用（保留量化推荐）"
+                ai_col = COLOR_FLAT
+                ai_badge_txt = "AI独立判断：AI暂不可用（保留量化推荐）"
                 ai_body_txt = ai_cmp.get("major_risk_note") or "Ollama 未启动或调用失败，已保留原量化推荐。"
 
             lbl_ai_hdr = QLabel(ai_badge_txt)
@@ -358,15 +370,16 @@ class StockRecommendationPage(QWidget):
             lbl_ai_body = QLabel(ai_body_txt)
             lbl_ai_body.setObjectName("Muted")
             lbl_ai_body.setWordWrap(True)
-            lbl_ai_body.setStyleSheet("font-size:11px; color:#c9d1d9; background-color:#0d1117; padding:6px; border-radius:4px;")
+            lbl_ai_body.setStyleSheet("font-size:11px; color:#cbd5e1; background-color:#0b0f19; padding:7px; border-radius:6px;")
             lbl_ai_body.setVisible(False)
             cl.addWidget(lbl_ai_body)
 
             btn_row = QHBoxLayout()
-            btn_exp = QPushButton("展开详情")
+            btn_row.setSpacing(6)
+            btn_exp = QPushButton("详情")
             btn_exp.clicked.connect(lambda _=False, w=why, b=btn_exp: (
                 w.setVisible(not w.isVisible()),
-                b.setText("收起详情" if w.isVisible() else "展开详情"),
+                b.setText("收起" if w.isVisible() else "详情"),
             ))
             btn_ai_exp = QPushButton("展开AI分析")
             btn_ai_exp.clicked.connect(lambda _=False, w=lbl_ai_body, b=btn_ai_exp: (
@@ -451,13 +464,16 @@ class AutopilotAdvisorPage(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
 
-        # 手动录入栏
+        # 手动录入栏（两行紧凑排版，适配窄窗口缩放）
         box = QFrame()
         box.setObjectName("Card")
-        bl = QHBoxLayout(box)
+        box_v = QVBoxLayout(box)
+        box_v.setContentsMargins(10, 8, 10, 8)
+        box_v.setSpacing(6)
+        bl1 = QHBoxLayout()
         self.ed_code = QLineEdit()
         self.ed_code.setPlaceholderText("代码或名称如 光洋股份")
-        self.ed_code.setFixedWidth(150)
+        self.ed_code.setMinimumWidth(120)
         self.sp_price = QDoubleSpinBox()
         self.sp_price.setRange(0.1, 9999.0)
         self.sp_price.setValue(21.48)
@@ -466,7 +482,13 @@ class AutopilotAdvisorPage(QWidget):
         self.sp_qty.setSingleStep(100)
         self.sp_qty.setValue(100)
         self.ed_date = QLineEdit(pd.Timestamp.now().strftime("%Y-%m-%d"))
-        self.ed_date.setFixedWidth(100)
+        self.ed_date.setMaximumWidth(110)
+        for lbl, wid in (("股票", self.ed_code), ("成本", self.sp_price), ("股数", self.sp_qty), ("买入日", self.ed_date)):
+            bl1.addWidget(QLabel(lbl))
+            bl1.addWidget(wid)
+        bl1.addStretch()
+
+        bl2 = QHBoxLayout()
         btn_add = QPushButton("手动录入持仓")
         btn_add.setObjectName("SuccessBtn")
         btn_add.clicked.connect(self._on_add_manual)
@@ -479,15 +501,11 @@ class AutopilotAdvisorPage(QWidget):
         btn_del = QPushButton("标记选中已平仓")
         btn_del.setObjectName("DangerBtn")
         btn_del.clicked.connect(self._on_close_holding)
-
-        for lbl, wid in (("股票", self.ed_code), ("成本", self.sp_price), ("股数", self.sp_qty), ("买入日", self.ed_date)):
-            bl.addWidget(QLabel(lbl))
-            bl.addWidget(wid)
-        bl.addWidget(btn_add)
-        bl.addWidget(btn_paste)
-        bl.addWidget(btn_img)
-        bl.addWidget(btn_act)
-        bl.addWidget(btn_del)
+        for b in (btn_add, btn_paste, btn_img, btn_act, btn_del):
+            bl2.addWidget(b)
+        bl2.addStretch()
+        box_v.addLayout(bl1)
+        box_v.addLayout(bl2)
         lay.addWidget(box)
 
         split = QSplitter(Qt.Orientation.Vertical)
