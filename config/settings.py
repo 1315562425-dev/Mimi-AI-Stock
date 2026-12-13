@@ -59,14 +59,20 @@ DEFAULTS: dict = {
         "min_score": 60,              # 自动交易最低综合评分
     },
     "ai": {
-        "provider": "rule",           # rule(本地规则) / openai(兼容接口) / ollama
+        "provider": "dual",           # dual(Ollama主力+DeepSeek按需) / rule / ollama / openai
         "base_url": "https://api.deepseek.com/v1",
-        "api_key": "",
-        "model": "deepseek-chat",
+        "api_key": "",                # 严禁落盘，统一从环境变量 DEEPSEEK_API_KEY 读取
+        "model": "deepseek-flash",
         "ollama_url": "http://127.0.0.1:11434",
-        "ollama_model": "qwen2.5:7b",
+        "ollama_model": "qwen3:8b",
+        "ollama_optional_model": "gpt-oss:20b",
+        "ollama_think": False,
+        "deepseek_enabled": False,    # 默认关闭自动调用
+        "deepseek_daily_auto_limit": 5,
+        "deepseek_daily_budget_rmb": 0.50,
+        "usd_to_rmb": 7.2,
         "timeout": 60,
-        "temperature": 0.3,
+        "temperature": 0.2,
         "ai_veto": True,              # AI 判断“回避”时否决自动买入
         "analyze_top_n": 8,
     },

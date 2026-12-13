@@ -689,6 +689,9 @@ class MainWindow(QMainWindow):
         btn.setObjectName("PrimaryBtn")
         btn.clicked.connect(self.run_ai_stock)
         hdr.addWidget(btn)
+        self.btn_ds_second = QPushButton("DeepSeek 第二意见复核")
+        self.btn_ds_second.clicked.connect(self.run_deepseek_second_opinion)
+        hdr.addWidget(self.btn_ds_second)
         lay.addLayout(hdr)
 
         cards = QHBoxLayout()
@@ -725,6 +728,7 @@ class MainWindow(QMainWindow):
             return self.ai.analyze_stock(code, name, hist, sector=sec, sector_rank=hot.get(sec), min5_df=min5_df)
 
         def done(res):
+            self._last_ai_facts = res.get("facts") or {}
             dec = res["decision"]
             color = COLOR_UP if dec == "买入" else (COLOR_DOWN if dec == "回避" else COLOR_WARN)
             self.ai_card_dec.set_data(dec, f"引擎：{res['provider']}", color)
@@ -738,6 +742,23 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{code} AI 分析完成")
 
         self._run_bg(task, done, status_msg=f"正在分析 {code} ...")
+
+    def run_deepseek_second_opinion(self) -> None:
+        facts = getattr(self, "_last_ai_facts", None)
+        if not facts:
+            QMessageBox.information(self, "提示", "请先点击「生成 AI 分析」获取真实量化数据。")
+            return
+
+        def task():
+            return self.ai.second_opinion_stock(facts, is_manual=True)
+
+        def done(res):
+            prev = self.txt_ai_report.toPlainText()
+            self.txt_ai_report.setPlainText(f"{prev}\n\n{'=' * 40}\n{res['text']}")
+            self._refresh_ai_budget_label()
+            self.statusBar().showMessage("DeepSeek 第二意见复核完成")
+
+        self._run_bg(task, done, status_msg="正在请求 DeepSeek 第二意见复核...")
 
     # ------------------------------------------------------------------ 5. 模拟交易
     def _build_trading_page(self) -> QWidget:
@@ -1136,14 +1157,27 @@ class MainWindow(QMainWindow):
         self.sp_hold.setValue(int(s.get("account", "max_hold_days", 5)))
 
         self.cmb_ai_prov = QComboBox()
-        self.cmb_ai_prov.addItems(["rule", "openai", "ollama"])
-        self.cmb_ai_prov.setCurrentText(str(s.get("ai", "provider", "rule")))
-        self.ed_ai_url = QLineEdit(str(s.get("ai", "base_url", "")))
-        self.ed_ai_key = QLineEdit(str(s.get("ai", "api_key", "")))
-        self.ed_ai_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_ai_model = QLineEdit(str(s.get("ai", "model", "deepseek-chat")))
+        self.cmb_ai_prov.addItems(["dual", "rule", "ollama", "openai"])
+        self.cmb_ai_prov.setCurrentText(str(s.get("ai", "provider", "dual")))
+        self.ed_ai_url = QLineEdit(str(s.get("ai", "base_url", "https://api.deepseek.com/v1")))
+        key_state = "已通过环境变量 DEEPSEEK_API_KEY 配置" if self.ai.client.has_deepseek_key() else "未检测到环境变量 DEEPSEEK_API_KEY（严禁写入配置文件）"
+        self.lbl_ai_key_status = QLabel(key_state)
+        self.lbl_ai_key_status.setObjectName("Muted")
+        self.ed_ai_model = QLineEdit(str(s.get("ai", "model", "deepseek-flash")))
         self.ed_ol_url = QLineEdit(str(s.get("ai", "ollama_url", "http://127.0.0.1:11434")))
-        self.ed_ol_model = QLineEdit(str(s.get("ai", "ollama_model", "qwen2.5:7b")))
+        self.ed_ol_model = QLineEdit(str(s.get("ai", "ollama_model", "qwen3:8b")))
+        self.chk_ds_enabled = QCheckBox("启用 DeepSeek 自动调用（默认关闭，仅公告/新闻/复核）")
+        self.chk_ds_enabled.setChecked(bool(s.get("ai", "deepseek_enabled", False)))
+        self.sp_ds_limit = QSpinBox()
+        self.sp_ds_limit.setRange(0, 100)
+        self.sp_ds_limit.setValue(int(s.get("ai", "deepseek_daily_auto_limit", 5)))
+        self.sp_ds_budget = QDoubleSpinBox()
+        self.sp_ds_budget.setRange(0.0, 50.0)
+        self.sp_ds_budget.setSingleStep(0.1)
+        self.sp_ds_budget.setValue(float(s.get("ai", "deepseek_daily_budget_rmb", 0.50)))
+        self.lbl_ai_budget = QLabel("")
+        self.lbl_ai_budget.setObjectName("Muted")
+        self._refresh_ai_budget_label()
 
         btn_test_ai = QPushButton("测试 AI 接口连接")
         btn_test_ai.clicked.connect(self._test_ai_conn)
@@ -1151,12 +1185,16 @@ class MainWindow(QMainWindow):
         fl.addRow("单笔计划风险 (%)", self.sp_risk)
         fl.addRow("最大同时持仓只数", self.sp_max_pos)
         fl.addRow("最长持仓交易日", self.sp_hold)
-        fl.addRow("AI 引擎模式 (rule/openai/ollama)", self.cmb_ai_prov)
-        fl.addRow("云端 API Base URL", self.ed_ai_url)
-        fl.addRow("云端 API Key", self.ed_ai_key)
-        fl.addRow("云端模型名称", self.ed_ai_model)
+        fl.addRow("AI 引擎模式 (dual/rule/ollama/openai)", self.cmb_ai_prov)
+        fl.addRow("DeepSeek Base URL", self.ed_ai_url)
+        fl.addRow("DeepSeek Key 状态", self.lbl_ai_key_status)
+        fl.addRow("DeepSeek 模型名称", self.ed_ai_model)
+        fl.addRow("", self.chk_ds_enabled)
+        fl.addRow("DeepSeek 每日自动上限(次)", self.sp_ds_limit)
+        fl.addRow("DeepSeek 每日费用上限(元)", self.sp_ds_budget)
+        fl.addRow("今日模型用量", self.lbl_ai_budget)
         fl.addRow("Ollama 本地地址", self.ed_ol_url)
-        fl.addRow("Ollama 模型名", self.ed_ol_model)
+        fl.addRow("Ollama 主力模型", self.ed_ol_model)
         fl.addRow("", btn_test_ai)
         lay.addWidget(form_box)
 
@@ -1170,6 +1208,13 @@ class MainWindow(QMainWindow):
         self._refresh_data_log()
         return page
 
+    def _refresh_ai_budget_label(self) -> None:
+        if hasattr(self, "lbl_ai_budget"):
+            u = self.ai.router.get_today_usage()
+            self.lbl_ai_budget.setText(
+                f"自动 {u.get('auto_calls', 0)} 次 | 手动 {u.get('manual_calls', 0)} 次 | 估算费用 ¥{u.get('cost_rmb', 0.0):.4f}"
+            )
+
     def _save_settings(self) -> None:
         s = get_settings()
         s.set("account", "risk_per_trade", round(self.sp_risk.value() / 100, 4))
@@ -1177,12 +1222,16 @@ class MainWindow(QMainWindow):
         s.set("account", "max_hold_days", self.sp_hold.value())
         s.set("ai", "provider", self.cmb_ai_prov.currentText())
         s.set("ai", "base_url", self.ed_ai_url.text().strip())
-        s.set("ai", "api_key", self.ed_ai_key.text().strip())
+        s.set("ai", "api_key", "")  # 严禁将密钥写入 settings.json
         s.set("ai", "model", self.ed_ai_model.text().strip())
+        s.set("ai", "deepseek_enabled", self.chk_ds_enabled.isChecked())
+        s.set("ai", "deepseek_daily_auto_limit", self.sp_ds_limit.value())
+        s.set("ai", "deepseek_daily_budget_rmb", round(self.sp_ds_budget.value(), 2))
         s.set("ai", "ollama_url", self.ed_ol_url.text().strip())
         s.set("ai", "ollama_model", self.ed_ol_model.text().strip())
         s.save()
         self.ai.reload_client()
+        self._refresh_ai_budget_label()
         QMessageBox.information(self, "保存成功", "系统参数已保存。")
 
     def _test_ai_conn(self) -> None:

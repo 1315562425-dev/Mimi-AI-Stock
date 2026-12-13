@@ -11,6 +11,7 @@ import json
 import pandas as pd
 
 from ai.llm_client import LLMClient
+from ai.router import AIModelRouter, STOCK_ANALYSIS_SCHEMA, TEXT_SUMMARY_SCHEMA
 from config.settings import get_settings
 from database.db import Database, now_str
 from strategies.indicators import add_indicators
@@ -37,9 +38,11 @@ class AIAnalyzer:
     def __init__(self, db: Database, client: LLMClient | None = None):
         self.db = db
         self.client = client or LLMClient()
+        self.router = AIModelRouter(db, client=self.client, cfg=self.client.cfg)
 
     def reload_client(self) -> None:
         self.client = LLMClient(get_settings().get("ai"))
+        self.router = AIModelRouter(self.db, client=self.client, cfg=self.client.cfg)
 
     # ------------------------------------------------------------------ 市场环境分析
     def analyze_market(self, indices: pd.DataFrame, activity: dict | None, hot_sectors: pd.DataFrame) -> dict:
@@ -80,12 +83,17 @@ class AIAnalyzer:
         )
 
         if self.client.is_llm_configured():
-            ok, llm_text, used = self.client.chat(
-                "你是A股短线量化分析师，请基于提供的JSON客观总结今日大盘环境与仓位建议，禁止编造数据。",
-                json.dumps(facts, ensure_ascii=False),
+            routed = self.router.route(
+                task_type="market_summary",
+                subject_id=now_str()[:10],
+                system_prompt="你是A股短线量化分析师，请基于提供的JSON客观总结今日大盘环境与仓位建议，禁止编造数据，评分不代表上涨概率。",
+                facts=facts,
+                schema=TEXT_SUMMARY_SCHEMA,
             )
-            if ok:
-                return {"regime": regime, "text": llm_text, "provider": used, "facts": facts}
+            if routed["ok"] and routed["data"]:
+                d = routed["data"]
+                txt = f"{d['summary']}\n风险提示：{'；'.join(d['risk_points'])}\n操作建议：{d['action_hint']}"
+                return {"regime": regime, "text": txt, "provider": routed["provider"], "facts": facts}
 
         return {"regime": regime, "text": rule_text, "provider": "rule", "facts": facts}
 
@@ -189,11 +197,25 @@ class AIAnalyzer:
         final_decision = rule_decision
 
         if self.client.is_llm_configured():
-            ok, llm_text, used = self.client.chat(SYSTEM_PROMPT, json.dumps(facts, ensure_ascii=False, indent=2))
-            if ok:
-                used_provider = used
-                final_text = llm_text
-                final_decision = _extract_decision(llm_text, rule_decision)
+            routed = self.router.route(
+                task_type="stock_explain",
+                subject_id=f"{code}_{str(last['date'])}",
+                system_prompt=SYSTEM_PROMPT + "\n评分仅代表量价趋势质量，不代表上涨概率；严禁修改止损止盈与仓位。",
+                facts=facts,
+                schema=STOCK_ANALYSIS_SCHEMA,
+            )
+            if routed["ok"] and routed["data"]:
+                d = routed["data"]
+                used_provider = routed["provider"]
+                final_decision = d["decision"]
+                final_text = (
+                    f"[结论:{d['decision']}] 风险等级：{d['risk_level']}（{used_provider}）\n"
+                    f"1. 综合研判：{d['summary']}\n"
+                    f"2. 核心驱动：{'；'.join(d['key_drivers'])}\n"
+                    f"3. 风险提示：{'；'.join(d['risk_points'])}\n"
+                    f"4. 量化交易计划（不可由AI篡改）：买入区间 {plan['entry_low']}~{plan['entry_high']}，"
+                    f"止损 {plan['stop_loss']}，止盈 {plan['take_profit']}（2R）。"
+                )
 
         self.db.execute(
             "INSERT INTO ai_analysis(trade_date,code,name,provider,decision,plan,facts,ai_text,created_at) "
@@ -234,12 +256,17 @@ class AIAnalyzer:
         """返回 (review_text, provider)。"""
         payload = {"日期": trade_date, "账户统计": summary, "今日平仓交易": trades}
         if self.client.is_llm_configured():
-            ok, llm_text, used = self.client.chat(
-                "你是A股量化交易复盘教练。请基于提供的今日交易JSON，分析盈亏原因、是否存在追高/止损不果断等交易错误，并给出明日策略改进建议。严禁编造数据。",
-                json.dumps(payload, ensure_ascii=False, indent=2),
+            routed = self.router.route(
+                task_type="daily_review",
+                subject_id=trade_date,
+                system_prompt="你是A股量化交易复盘教练。请基于提供的今日交易JSON，分析盈亏原因并给出明日纪律建议，严禁编造数据。",
+                facts=payload,
+                schema=TEXT_SUMMARY_SCHEMA,
             )
-            if ok:
-                return llm_text, used
+            if routed["ok"] and routed["data"]:
+                d = routed["data"]
+                txt = f"{d['summary']}\n风控复盘：{'；'.join(d['risk_points'])}\n明日建议：{d['action_hint']}"
+                return txt, routed["provider"]
 
         if not trades:
             txt = (
@@ -262,3 +289,44 @@ class AIAnalyzer:
                 f"- 盈利复盘 {t['code']} {t['name']}：盈亏 {t['pnl']:+.2f} 元（{t['sell_reason']}），执行了预设纪律。"
             )
         return "\n".join(lines), "rule"
+
+    # ------------------------------------------------------------------ DeepSeek 按需：第二意见 / 公告新闻风险复核
+    def second_opinion_stock(self, facts: dict, is_manual: bool = True) -> dict:
+        code = str(facts.get("代码", ""))
+        trade_date = str(facts.get("日期", now_str()[:10]))
+        if not facts or not code:
+            return {"ok": False, "provider": "rule", "text": "资料不足，无法进行第二意见复核。"}
+        routed = self.router.route(
+            task_type="second_opinion",
+            subject_id=f"{code}_{trade_date}",
+            system_prompt=SYSTEM_PROMPT + "\n请作为独立第二意见复核潜在追高、假突破与量价背离风险，严禁编造数据或修改止损止盈。",
+            facts=facts,
+            schema=STOCK_ANALYSIS_SCHEMA,
+            is_manual=is_manual,
+        )
+        if routed["ok"] and routed["data"]:
+            d = routed["data"]
+            txt = f"[{routed['provider']} 第二意见: {d['decision']} | 风险:{d['risk_level']}]\n{d['summary']}\n风险点：{'；'.join(d['risk_points'])}"
+            return {"ok": True, "provider": routed["provider"], "data": d, "text": txt, "cached": routed.get("cached", False)}
+        return {"ok": False, "provider": "rule", "text": f"未调用云端第二意见（{routed.get('reason', '已降级')}），请以本地量化与规则结论为准。"}
+
+    def analyze_news_or_announcement(self, code: str, title: str, source: str, published_at: str, content: str, is_manual: bool = True) -> dict:
+        if not title.strip() or not source.strip() or not published_at.strip() or not content.strip():
+            return {"ok": False, "provider": "rule", "text": "资料不足：缺少公告/新闻标题、来源、发布时间或正文摘要，禁止编造分析。"}
+        facts = {
+            "代码": code, "标题": title.strip(), "来源": source.strip(),
+            "发布时间": published_at.strip(), "正文摘要": content.strip()[:2000],
+        }
+        routed = self.router.route(
+            task_type="news_risk",
+            subject_id=f"{code}_{published_at[:10]}",
+            system_prompt="你是A股公告与新闻风险分析师，仅基于提供的真实标题、来源、时间与摘要给出利好/利空与风险提示，严禁编造数据。",
+            facts=facts,
+            schema=TEXT_SUMMARY_SCHEMA,
+            is_manual=is_manual,
+        )
+        if routed["ok"] and routed["data"]:
+            d = routed["data"]
+            txt = f"[{routed['provider']} | 来源:{source} @ {published_at}]\n{d['summary']}\n风险：{'；'.join(d['risk_points'])}\n提示：{d['action_hint']}"
+            return {"ok": True, "provider": routed["provider"], "data": d, "text": txt}
+        return {"ok": False, "provider": "rule", "text": f"来源:{source} @ {published_at} | 摘要：{content[:120]}（模型未启用或已降级：{routed.get('reason', '')}）"}

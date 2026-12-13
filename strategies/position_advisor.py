@@ -510,4 +510,21 @@ class PositionAdvisor:
         if extra_lines:
             answer += "\n补充解答：\n" + "\n".join(f"• {x}" for x in extra_lines)
 
+        # 本地 Ollama 可选语义解释（仅作辅助解读，规则计算仍为最终依据）
+        if self.ai and self.ai.client.is_llm_configured():
+            from ai.router import TEXT_SUMMARY_SCHEMA
+            facts = {
+                "股票": f"{code} {name}", "参考成本": cost_price, "现价": diag.get("cur_price"),
+                "操作结论": diag.get("conclusion"), "止损": diag.get("sl"),
+                "第一止盈": diag.get("tp1"), "第二止盈": diag.get("tp2"),
+                "数据来源": diag.get("data_source"), "数据时间": diag.get("data_time"),
+            }
+            routed = self.ai.router.route(
+                task_type="holding_diag", subject_id=f"{code}_{datetime.now():%Y-%m-%d}",
+                system_prompt="你是持仓顾问助手，请基于规则结论用1~2句话补充风险提醒，严禁修改任何价格或建议违背止损纪律。",
+                facts=facts, schema=TEXT_SUMMARY_SCHEMA,
+            )
+            if routed.get("ok") and routed.get("data"):
+                answer += f"\n\n[{routed['provider']} 辅助解读] {routed['data']['summary']}"
+
         return {"ok": True, "diag": diag, "text": answer}
