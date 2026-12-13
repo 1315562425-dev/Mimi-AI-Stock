@@ -111,24 +111,36 @@ public final class MarketRepository {
     }
 
     public func indexSpot(ttl: TimeInterval = 20) async -> DataResult<IndexQuote> {
-        if let cached = lock.withLock({ cachedIndexSpot }), Date().timeIntervalSince(cached.ts) <= ttl {
-            return cached.result
+        enum Action {
+            case cached(DataResult<IndexQuote>)
+            case join(Task<DataResult<IndexQuote>, Never>)
         }
-        // 并发去重：若已有请求在进行中，复用同一个 Task，避免切换页面重复请求
-        if let existing = lock.withLock({ inFlightIndexTask }) {
-            return await existing.value
-        }
-
-        let task = Task<DataResult<IndexQuote>, Never> {
-            let res = await self.provider.indexSpot(isTradingDay: self.isTradingDay())
-            if res.ok {
-                self.lock.withLock { self.cachedIndexSpot = (Date(), res) }
+        let action: Action = lock.withLock {
+            if let cached = cachedIndexSpot, Date().timeIntervalSince(cached.ts) <= ttl {
+                return .cached(cached.result)
             }
-            self.lock.withLock { self.inFlightIndexTask = nil }
-            return res
+            if let existing = inFlightIndexTask {
+                return .join(existing)
+            }
+            let task = Task<DataResult<IndexQuote>, Never> {
+                let res = await self.provider.indexSpot(isTradingDay: self.isTradingDay())
+                self.lock.withLock {
+                    if res.ok {
+                        self.cachedIndexSpot = (Date(), res)
+                    }
+                    self.inFlightIndexTask = nil
+                }
+                return res
+            }
+            inFlightIndexTask = task
+            return .join(task)
         }
-        lock.withLock { inFlightIndexTask = task }
-        return await task.value
+        switch action {
+        case .cached(let res):
+            return res
+        case .join(let task):
+            return await task.value
+        }
     }
 
     /// 获取个股历史日线并缓存至 SQLite `daily_bars`
