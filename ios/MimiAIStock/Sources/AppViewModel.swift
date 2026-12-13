@@ -155,7 +155,7 @@ final class AppViewModel: ObservableObject {
             self.alertService = alerts
             self.intradayOpportunity = intraOpp
             self.holdingCenter = hCenter
-            self.selectedHoldingAccountTab = database.kvGet("selected_holding_account_tab") ?? "live"
+            self.selectedHoldingAccountTab = (try? database.getKV("selected_holding_account_tab")) ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
             _ = review.checkAndCatchUp()
@@ -386,7 +386,7 @@ final class AppViewModel: ObservableObject {
     func setHoldingAccountTab(_ tab: String) {
         let normalized = (tab == "paper") ? "paper" : "live"
         selectedHoldingAccountTab = normalized
-        try? db?.kvSet("selected_holding_account_tab", value: normalized)
+        try? db?.setKV("selected_holding_account_tab", value: normalized)
         rebuildHoldingCenterState()
     }
 

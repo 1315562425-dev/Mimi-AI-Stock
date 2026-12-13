@@ -518,7 +518,7 @@ public final class HoldingCenterService {
     }
 
     public func listDiagnosisHistory(accountType: String? = nil, code: String? = nil, limit: Int = 30) -> [HoldingDiagnosisRecord] {
-        let rows: [[String: SQLiteValue]]
+        let rows: [[String: Any]]
         if let at = accountType, let c = code {
             rows = (try? db.query("SELECT * FROM holding_diagnosis_history WHERE account_type=? AND code=? ORDER BY id DESC LIMIT ?", params: [.text(at), .text(c), .int(Int64(limit))])) ?? []
         } else if let at = accountType {

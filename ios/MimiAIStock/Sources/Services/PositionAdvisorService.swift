@@ -240,7 +240,7 @@ public final class PositionAdvisorService {
         let ts = MimiDatabase.nowString()
         var newQty = h.qty
         var newCost = h.costPrice
-        var newFees = h.fees + fees
+        let newFees = h.fees + fees
         var newStatus = h.status
         var realizedPnl: Double? = nil
 
@@ -380,7 +380,7 @@ public final class PositionAdvisorService {
         return rows.compactMap(parseHoldingRow)
     }
 
-    private func parseHoldingRow(_ r: [String: SQLiteValue]) -> UserHoldingRecord? {
+    private func parseHoldingRow(_ r: [String: Any]) -> UserHoldingRecord? {
         guard let id = r["id"] as? Int64, let code = r["code"] as? String else { return nil }
         return UserHoldingRecord(
             id: id, code: code,
@@ -397,12 +397,12 @@ public final class PositionAdvisorService {
             status: (r["status"] as? String) ?? "open",
             notes: (r["notes"] as? String) ?? "",
             accountType: (r["account_type"] as? String) ?? "live",
-            deletedAt: r["deleted_at"] as? String
+            deletedAt: (r["deleted_at"] as? String) ?? ""
         )
     }
 
     public func listActions(holdingId: Int64? = nil, limit: Int = 50) -> [UserTradeActionRecord] {
-        let rows: [[String: SQLiteValue]]
+        let rows: [[String: Any]]
         if let hid = holdingId {
             rows = (try? db.query(
                 "SELECT * FROM user_trade_actions WHERE holding_id=? ORDER BY id DESC LIMIT ?",
@@ -414,7 +414,7 @@ public final class PositionAdvisorService {
                 params: [.int(Int64(limit))]
             )) ?? []
         }
-        return rows.compactMap { r in
+        return rows.compactMap { (r: [String: Any]) -> UserTradeActionRecord? in
             guard let id = r["id"] as? Int64, let hid = r["holding_id"] as? Int64, let code = r["code"] as? String else { return nil }
             return UserTradeActionRecord(
                 id: id, holdingId: hid,
@@ -433,21 +433,21 @@ public final class PositionAdvisorService {
     }
 
     public func getLiveCapitalConfig() -> (initialCapital: Double?, availableCash: Double?) {
-        let initVal = db.kvGet("live_initial_capital").flatMap(Double.init)
-        let cashVal = db.kvGet("live_available_cash").flatMap(Double.init)
+        let initVal = (try? db.getKV("live_initial_capital"))?.flatMap(Double.init)
+        let cashVal = (try? db.getKV("live_available_cash"))?.flatMap(Double.init)
         return (initVal, cashVal)
     }
 
     public func saveLiveCapitalConfig(initialCapital: Double?, availableCash: Double?) {
         if let v = initialCapital, v > 0 {
-            try? db.kvSet("live_initial_capital", value: String(format: "%.2f", v))
+            try? db.setKV("live_initial_capital", value: String(format: "%.2f", v))
         } else {
-            _ = try? db.execute("DELETE FROM kv WHERE k='live_initial_capital'")
+            _ = try? db.execute("DELETE FROM kv WHERE key='live_initial_capital'")
         }
         if let c = availableCash, c >= 0 {
-            try? db.kvSet("live_available_cash", value: String(format: "%.2f", c))
+            try? db.setKV("live_available_cash", value: String(format: "%.2f", c))
         } else {
-            _ = try? db.execute("DELETE FROM kv WHERE k='live_available_cash'")
+            _ = try? db.execute("DELETE FROM kv WHERE key='live_available_cash'")
         }
     }
 }
