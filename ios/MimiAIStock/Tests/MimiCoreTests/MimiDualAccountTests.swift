@@ -172,6 +172,8 @@ final class MimiDualAccountTests: XCTestCase {
         XCTAssertEqual(paperList[0].code, "000001")
 
         // Verify paper tables have account_type = 'paper'
+        let paper = PaperTradingEngine(db: db)
+        try paper.ensureAccount()
         let acctRows = try db.query("SELECT account_type FROM account LIMIT 1")
         XCTAssertEqual(acctRows.first?["account_type"] as? String, "paper")
     }

@@ -86,7 +86,12 @@ public final class MimiDatabase {
             let cols = try query("PRAGMA table_info(\(tbl))").compactMap { $0["name"] as? String }
             if !cols.contains(col) {
                 if !backedUp && path != ":memory:" {
-                    _ = try? backup(tag: "pre_dual_migration")
+                    let hasExisting = ((try? query("SELECT 1 FROM user_holdings LIMIT 1"))?.isEmpty == false)
+                        || ((try? query("SELECT 1 FROM positions LIMIT 1"))?.isEmpty == false)
+                        || ((try? query("SELECT 1 FROM account LIMIT 1"))?.isEmpty == false)
+                    if hasExisting {
+                        _ = try? backup(tag: "pre_dual_migration")
+                    }
                     backedUp = true
                 }
                 try execRaw("ALTER TABLE \(tbl) ADD COLUMN \(col) \(def);")
