@@ -7,6 +7,8 @@ public final class MarketRepository {
 
     private var cachedIndexSpot: (ts: Date, result: DataResult<IndexQuote>)?
     private var inFlightIndexTask: Task<DataResult<IndexQuote>, Never>?
+    private var cachedSpotQuotes: [String: (ts: Date, quote: SpotQuote, source: String, updatedAt: String, statusLabel: String)] = [:]
+    private var spotQuotesSeq: Int = 0
     private var calendarSet: Set<String> = []
     public private(set) var calendarIsFallback: Bool = false
     private let lock = NSLock()
@@ -141,6 +143,58 @@ public final class MarketRepository {
         case .join(let task):
             return await task.value
         }
+    }
+
+    /// 获取个股不复权最新行情（带并发序号防旧数据覆盖 + 缓存明确标记为「缓存」）
+    public func spotQuotes(codes rawCodes: [String], ttl: TimeInterval = 15, forceRefresh: Bool = false) async -> (quotes: [String: SpotQuote], source: String, updatedAt: String, statusLabel: String, isCached: Bool, error: String) {
+        let codes = Array(Set(rawCodes.map { MarketRules.normalizeCode($0) })).filter { $0.count == 6 }
+        guard !codes.isEmpty else {
+            return ([:], "none", "--", "缺失", false, "无有效代码")
+        }
+
+        if !forceRefresh {
+            let cachedSnapshot = lock.withLock { () -> ([String: SpotQuote], String, String)? in
+                var map: [String: SpotQuote] = [:]
+                var src = ""
+                var upd = ""
+                let now = Date()
+                for c in codes {
+                    guard let entry = cachedSpotQuotes[c], now.timeIntervalSince(entry.ts) <= ttl else {
+                        return nil
+                    }
+                    map[c] = entry.quote
+                    src = entry.source
+                    upd = entry.updatedAt
+                }
+                return (map, src, upd)
+            }
+            if let snap = cachedSnapshot {
+                return (snap.0, snap.1, snap.2, "缓存", true, "")
+            }
+        }
+
+        let seq = lock.withLock { () -> Int in
+            spotQuotesSeq += 1
+            return spotQuotesSeq
+        }
+
+        let res = await provider.spotQuotes(codes: codes, isTradingDay: isTradingDay())
+        guard res.ok && !res.items.isEmpty else {
+            return ([:], res.source, res.recvTime, "缺失", false, res.error)
+        }
+
+        var map: [String: SpotQuote] = [:]
+        for q in res.items { map[q.code] = q }
+        let updTime = res.sourceTime.isEmpty ? res.recvTime : res.sourceTime
+
+        lock.withLock {
+            guard seq >= spotQuotesSeq else { return }
+            let now = Date()
+            for (c, q) in map {
+                cachedSpotQuotes[c] = (now, q, res.source, updTime, res.statusLabel)
+            }
+        }
+        return (map, res.source, updTime, res.statusLabel, false, "")
     }
 
     /// 获取个股历史日线并缓存至 SQLite `daily_bars`

@@ -272,6 +272,49 @@ public final class MarketDataProvider {
         )
     }
 
+    // MARK: - 4.1 持仓/自选个股不复权实时快照（东财主力 -> 新浪备用 -> 腾讯兜底）
+    public func spotQuotes(codes rawCodes: [String], isTradingDay: Bool = true) async -> DataResult<SpotQuote> {
+        let codes = Array(Set(rawCodes.map { MarketRules.normalizeCode($0) })).filter { $0.count == 6 }
+        guard !codes.isEmpty else {
+            return DataResult(
+                items: [], source: "none", dataset: "spot_quotes", dataType: "missing",
+                fetchedAt: MimiDatabase.nowString(), ok: false, error: "无有效股票代码",
+                sourceTime: "", recvTime: MimiDatabase.nowString(), granularity: "snapshot",
+                latencySec: nil, respMs: 0, statusLabel: "缺失"
+            )
+        }
+        let dtype = Self.snapshotType(isTradingDay: isTradingDay)
+        let emSecids = codes.map { c -> String in
+            let p = MarketRules.marketPrefix(code: c)
+            return (p == "sh" ? "1." : "0.") + c
+        }.joined(separator: ",")
+        let sinaSyms = codes.map { MarketRules.marketPrefix(code: $0) + $0 }.joined(separator: ",")
+
+        return await callWithFallback(
+            dataset: "spot_quotes", defaultSource: "eastmoney", dataType: dtype,
+            attempts: [
+                ("eastmoney", "em_ulist", {
+                    let url = URL(string: "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=\(emSecids)&fields=f2,f3,f4,f5,f6,f8,f10,f12,f14,f15,f16,f17,f18")!
+                    let data = try await self.fetchData(url: url, referer: "https://quote.eastmoney.com/")
+                    let items = try Self.parseEastmoneySpot(data: data)
+                    return (items, "")
+                }),
+                ("sina", "sina_hq", {
+                    let url = URL(string: "https://hq.sinajs.cn/list=\(sinaSyms)")!
+                    let data = try await self.fetchData(url: url, referer: "https://finance.sina.com.cn/")
+                    let text = self.decodeGBK(data)
+                    return Self.parseSinaStockQuotes(text: text)
+                }),
+                ("tencent", "tx_qt", {
+                    let url = URL(string: "https://qt.gtimg.cn/q=\(sinaSyms)")!
+                    let data = try await self.fetchData(url: url)
+                    let text = self.decodeGBK(data)
+                    return Self.parseTencentStockQuotes(text: text)
+                })
+            ]
+        )
+    }
+
     public func sectorList(kind: String = "industry", isTradingDay: Bool = true) async -> DataResult<SectorQuote> {
         let dtype = Self.snapshotType(isTradingDay: isTradingDay)
         let fs = (kind == "industry") ? "m:90+t:2+f:!50" : "m:90+t:3+f:!50"
@@ -465,6 +508,69 @@ public final class MarketDataProvider {
                 pb: asDouble(row["pb"]),
                 totalMv: asDouble(row["mktcap"]),
                 floatMv: asDouble(row["nmc"])
+            ))
+        }
+        return (out, srcTime)
+    }
+
+    /// 新浪个股实时行情解析（单位：价格元，成交量股，成交额元）
+    public static func parseSinaStockQuotes(text: String) -> ([SpotQuote], String) {
+        var out: [SpotQuote] = []
+        var srcTime = ""
+        for line in text.components(separatedBy: .newlines) {
+            guard let eq = line.firstIndex(of: "="),
+                  let q1 = line.firstIndex(of: "\""),
+                  let q2 = line.lastIndex(of: "\""), q1 < q2 else { continue }
+            let rawSym = String(line[..<eq]).replacingOccurrences(of: "var hq_str_", with: "").trimmingCharacters(in: .whitespaces)
+            let code = MarketRules.normalizeCode(String(rawSym.suffix(6)))
+            let payload = String(line[line.index(after: q1)..<q2])
+            let p = payload.components(separatedBy: ",")
+            guard p.count >= 32, let open = Double(p[1]), let prevClose = Double(p[2]), let priceRaw = Double(p[3]) else { continue }
+            let price = priceRaw > 0 ? priceRaw : prevClose
+            guard price > 0 else { continue }
+            let high = Double(p[4]) ?? price
+            let low = Double(p[5]) ?? price
+            let vol = Double(p[8]) ?? 0.0
+            let amt = Double(p[9]) ?? 0.0
+            let pct = prevClose > 0 ? ((price - prevClose) / prevClose * 10000.0).rounded() / 100.0 : 0.0
+            let chg = MarketRules.roundPrice(price - prevClose)
+            if srcTime.isEmpty { srcTime = "\(p[30]) \(p[31])" }
+            out.append(SpotQuote(
+                code: code, name: p[0], price: price, pctChg: pct, change: chg,
+                volume: vol, amount: amt, high: high, low: low, open: open, prevClose: prevClose,
+                volumeRatio: nil, turnover: nil, pe: nil, pb: nil, totalMv: nil, floatMv: nil
+            ))
+        }
+        return (out, srcTime)
+    }
+
+    /// 腾讯个股实时行情解析（单位：价格元，成交量手->股，成交额万元->元）
+    public static func parseTencentStockQuotes(text: String) -> ([SpotQuote], String) {
+        var out: [SpotQuote] = []
+        var srcTime = ""
+        for line in text.components(separatedBy: .newlines) {
+            guard let q1 = line.firstIndex(of: "\""), let q2 = line.lastIndex(of: "\""), q1 < q2 else { continue }
+            let payload = String(line[line.index(after: q1)..<q2])
+            let p = payload.components(separatedBy: "~")
+            guard p.count >= 38, let priceRaw = Double(p[3]), let prevClose = Double(p[4]) else { continue }
+            let price = priceRaw > 0 ? priceRaw : prevClose
+            guard price > 0 else { continue }
+            let code = MarketRules.normalizeCode(p[2])
+            let open = Double(p[5]) ?? price
+            let vol = (Double(p[6]) ?? 0.0) * 100.0
+            let amt = (Double(p[37]) ?? 0.0) * 10000.0
+            let high = Double(p[33]) ?? price
+            let low = Double(p[34]) ?? price
+            let chg = Double(p[31]) ?? MarketRules.roundPrice(price - prevClose)
+            let pct = Double(p[32]) ?? (prevClose > 0 ? ((price - prevClose) / prevClose * 10000.0).rounded() / 100.0 : 0.0)
+            if srcTime.isEmpty && p[30].count >= 14 {
+                let t = p[30]
+                srcTime = "\(t.prefix(4))-\(t.dropFirst(4).prefix(2))-\(t.dropFirst(6).prefix(2)) \(t.dropFirst(8).prefix(2)):\(t.dropFirst(10).prefix(2)):\(t.dropFirst(12).prefix(2))"
+            }
+            out.append(SpotQuote(
+                code: code, name: p[1], price: price, pctChg: pct, change: chg,
+                volume: vol, amount: amt, high: high, low: low, open: open, prevClose: prevClose,
+                volumeRatio: nil, turnover: Double(p[38]), pe: nil, pb: nil, totalMv: nil, floatMv: nil
             ))
         }
         return (out, srcTime)

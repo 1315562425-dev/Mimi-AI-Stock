@@ -92,6 +92,11 @@ final class AppViewModel: ObservableObject {
     @Published var intradaySimTest: Bool = false
     public let intradayScanIntervalSeconds: TimeInterval = 180
 
+    // 持仓实时不复权行情缓存
+    @Published var isRefreshingHoldings: Bool = false
+    @Published var holdingQuoteStatusText: String = "点击刷新获取最新不复权现价"
+    private var latestHoldingQuotes: [String: (quote: SpotQuote, source: String, updatedAt: String, statusLabel: String)] = [:]
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -280,7 +285,33 @@ final class AppViewModel: ObservableObject {
             userHoldings = positionAdvisor.listHoldings()
             userActions = positionAdvisor.listActions()
             holdingSmartReports = userHoldings.map { h in
-                HoldingSmartManager.evaluate(holding: h, currentPrice: h.costPrice, currentDate: todayString)
+                if let qEntry = latestHoldingQuotes[h.code] {
+                    let q = qEntry.quote
+                    let isSusp = q.volume <= 0
+                    return HoldingSmartManager.evaluate(
+                        holding: h,
+                        currentPrice: q.price,
+                        currentDate: todayString,
+                        prevClose: q.prevClose,
+                        isDataNormal: q.price > 0,
+                        isSuspended: isSusp,
+                        dataSource: qEntry.source,
+                        updatedAt: qEntry.updatedAt,
+                        dataStatus: qEntry.statusLabel
+                    )
+                } else {
+                    return HoldingSmartManager.evaluate(
+                        holding: h,
+                        currentPrice: 0.0,
+                        currentDate: todayString,
+                        prevClose: nil,
+                        isDataNormal: false,
+                        isSuspended: false,
+                        dataSource: "未连接",
+                        updatedAt: "--",
+                        dataStatus: "待刷新"
+                    )
+                }
             }
         }
     }
@@ -510,6 +541,35 @@ final class AppViewModel: ObservableObject {
             availCash: cash,
             totalEquity: totalEq
         )
+    }
+
+    // MARK: - 持仓不复权实时现价刷新
+    func refreshHoldingQuotes(forceRefresh: Bool = false) async {
+        guard let repo else { return }
+        let codes = Array(Set(userHoldings.map(\.code) + paperPositions.map(\.code)))
+        guard !codes.isEmpty else {
+            holdingQuoteStatusText = "暂无持仓需要刷新"
+            return
+        }
+        isRefreshingHoldings = true
+        defer { isRefreshingHoldings = false }
+
+        let res = await repo.spotQuotes(codes: codes, ttl: 15, forceRefresh: forceRefresh)
+        if !res.quotes.isEmpty {
+            for (c, q) in res.quotes {
+                latestHoldingQuotes[c] = (q, res.source, res.updatedAt, res.statusLabel)
+            }
+            holdingQuoteStatusText = "来源：\(res.source)（\(res.statusLabel)）· 更新：\(res.updatedAt)"
+        } else {
+            // 数据源失败时严禁静默伪装旧价格为实时，清空失效状态并提示错误
+            for c in codes {
+                if let old = latestHoldingQuotes[c] {
+                    latestHoldingQuotes[c] = (old.quote, old.source, old.updatedAt, "缓存/源异常")
+                }
+            }
+            holdingQuoteStatusText = "行情获取失败（\(res.error)）· 未更新现价"
+        }
+        refreshBatchCState()
     }
 
     // MARK: - DeepSeek API 管理、按需分析与费用统计

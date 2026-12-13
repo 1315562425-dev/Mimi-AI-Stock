@@ -31,18 +31,38 @@ struct MyHoldingsView: View {
                                 .foregroundColor(.white)
                             Spacer()
                             Button {
+                                Task { await vm.refreshHoldingQuotes(forceRefresh: true) }
+                            } label: {
+                                if vm.isRefreshingHoldings {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Label("刷新现价", systemImage: "arrow.clockwise")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(MimiTheme.border)
+                                        .foregroundColor(.white)
+                                        .cornerRadius(8)
+                                }
+                            }
+                            .disabled(vm.isRefreshingHoldings)
+
+                            Button {
                                 showAddSheet = true
                             } label: {
                                 Label("录入持仓", systemImage: "plus")
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 12)
+                                    .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .background(MimiTheme.accentBlue)
                                     .foregroundColor(.white)
                                     .cornerRadius(8)
                             }
                         }
-                        Text("仅记录您手动录入或截图识别确认的持仓，绝不连接真实券商。DeepSeek 诊断仅在您确认后发送脱敏参数。")
+                        Text(vm.holdingQuoteStatusText)
+                            .font(.caption2)
+                            .foregroundColor(vm.holdingQuoteStatusText.contains("失败") ? MimiTheme.warnAmber : MimiTheme.accentBlue)
+                        Text("采用不复权最新快照核算真实盈亏；DeepSeek 诊断仅在您确认后发送脱敏参数。")
                             .font(.caption2)
                             .foregroundColor(MimiTheme.textMuted)
                     }
@@ -75,24 +95,30 @@ struct MyHoldingsView: View {
                                         .cornerRadius(6)
                                 }
 
-                                // 数量、可卖、成本、现价、盈亏、天数、预计风险
+                                // 数量、可卖、成本、现价、盈亏、今日盈亏、行情质量
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("持仓 \(h.qty)股 · 可卖 \(rep.availQty)股 · \(rep.holdDays)天")
-                                        Text("成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", rep.currentPrice))")
+                                        Text(rep.dataStatus == "待刷新" || rep.dataStatus == "缺失"
+                                             ? "成本 \(String(format: "%.2f", h.costPrice)) · 现价 --"
+                                             : "成本 \(String(format: "%.2f", h.costPrice)) · 现价 \(String(format: "%.2f", rep.currentPrice))")
+                                        Text("行情：\(rep.dataSource) [\(rep.dataStatus)] · \(rep.updatedAt)")
+                                            .foregroundColor(rep.dataStatus == "实时" ? MimiTheme.okGreen : MimiTheme.warnAmber)
                                     }
-                                    .font(.caption.monospacedDigit())
+                                    .font(.caption2.monospacedDigit())
                                     .foregroundColor(MimiTheme.textMuted)
 
                                     Spacer()
 
                                     VStack(alignment: .trailing, spacing: 2) {
-                                        Text(String(format: "%+.2f 元 (%+.2f%%)", rep.floatingPnl, rep.floatingPnlPct))
+                                        Text(String(format: "浮盈 %+.2f (%+.2f%%)", rep.floatingPnl, rep.floatingPnlPct))
                                             .foregroundColor(MimiTheme.pnlColor(rep.floatingPnl))
-                                        Text(String(format: "风险敞口 ¥%.0f", rep.estimatedRiskAmount))
-                                            .foregroundColor(MimiTheme.warnAmber)
+                                        Text(String(format: "今日 %+.2f (%+.2f%%)", rep.todayPnl, rep.todayPnlPct))
+                                            .foregroundColor(MimiTheme.pnlColor(rep.todayPnl))
+                                        Text(String(format: "距止损 %.1f%% · 距止盈 %.1f%%", rep.stopLossDistPct, rep.takeProfitDistPct))
+                                            .foregroundColor(MimiTheme.textMuted)
                                     }
-                                    .font(.caption.bold().monospacedDigit())
+                                    .font(.caption2.bold().monospacedDigit())
                                 }
 
                                 // 止损止盈与次日操作计划
@@ -204,6 +230,9 @@ struct MyHoldingsView: View {
             .background(MimiTheme.bgMain.ignoresSafeArea())
             .navigationTitle("我的持仓")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await vm.refreshHoldingQuotes(forceRefresh: false)
+            }
             .sheet(isPresented: $showAddSheet) {
                 addHoldingSheet
             }
