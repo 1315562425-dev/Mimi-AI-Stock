@@ -79,11 +79,15 @@ public enum MarketRules {
         }
     }
 
-    /// 四舍五入到分（对应 Python ROUND_HALF_UP）
+    /// 四舍五入到分（严格对应 Python Decimal(str(p)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)）
     public static func roundPrice(_ price: Double) -> Double {
         guard price.isFinite else { return 0.0 }
-        let eps = price >= 0 ? 1e-12 : -1e-12
-        return ((price + eps) * 100.0).rounded(.toNearestOrAwayFromZero) / 100.0
+        guard var dec = Decimal(string: String(price)) else {
+            return (price * 100.0).rounded(.toNearestOrAwayFromZero) / 100.0
+        }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &dec, 2, .plain)
+        return NSDecimalNumber(decimal: rounded).doubleValue
     }
 
     public static func limitUpPrice(prevClose: Double, code: String, name: String? = nil) -> Double {

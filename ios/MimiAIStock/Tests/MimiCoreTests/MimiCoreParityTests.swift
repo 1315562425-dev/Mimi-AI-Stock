@@ -167,4 +167,35 @@ final class MimiCoreParityTests: XCTestCase {
         XCTAssertEqual(MarketRules.floorLot(199), 100)
         XCTAssertEqual(MarketRules.floorLot(99), 0)
     }
+
+    func testBJAndHalfCentRoundingBoundaries() {
+        // 1. 恰好落在半分位时的舍入测试（对应 Python Decimal ROUND_HALF_UP）
+        XCTAssertEqual(MarketRules.roundPrice(10.005), 10.01, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.roundPrice(10.015), 10.02, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.roundPrice(10.025), 10.03, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.roundPrice(27.495), 27.50, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.roundPrice(14.805), 14.81, accuracy: 1e-9)
+
+        // 2. 北交所 (830/920, ±30%) 涨跌停边界测试
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 21.15, code: "830799", name: "艾融软件"), 27.49, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 21.15, code: "830799", name: "艾融软件"), 14.80, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 10.00, code: "830799", name: "艾融软件"), 13.00, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 10.00, code: "830799", name: "艾融软件"), 7.00, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 1.05, code: "830799", name: "艾融软件"), 1.37, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 1.05, code: "830799", name: "艾融软件"), 0.74, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 50.05, code: "830799", name: "艾融软件"), 65.07, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 50.05, code: "830799", name: "艾融软件"), 35.04, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 15.15, code: "920001", name: "北交测试"), 19.70, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 15.15, code: "920001", name: "北交测试"), 10.61, accuracy: 1e-9)
+
+        // 3. 主板 (±10%)、ST (±5%)、创业板 (±20%)、科创板 (±20%) 回归校验
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 10.05, code: "000001", name: "平安银行"), 11.06, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 10.05, code: "000001", name: "平安银行"), 9.05, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 10.10, code: "600123", name: "*ST测试"), 10.61, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 10.10, code: "600123", name: "*ST测试"), 9.59, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 100.05, code: "300750", name: "宁德时代"), 120.06, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 100.05, code: "300750", name: "宁德时代"), 80.04, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitUpPrice(prevClose: 50.05, code: "688981", name: "中芯国际"), 60.06, accuracy: 1e-9)
+        XCTAssertEqual(MarketRules.limitDownPrice(prevClose: 50.05, code: "688981", name: "中芯国际"), 40.04, accuracy: 1e-9)
+    }
 }
