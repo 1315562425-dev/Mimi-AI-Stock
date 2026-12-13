@@ -75,7 +75,9 @@ struct StockScreenerView: View {
                             Text("今日空仓观察")
                                 .font(.subheadline.bold())
                                 .foregroundColor(MimiTheme.warnAmber)
-                            Text(vm.watchlistMessage.isEmpty ? "暂无达到 80 分精选门槛的股票，严禁降标凑数。" : vm.watchlistMessage)
+                            Text(vm.screeningDiagnostics?.emptyReason.isEmpty == false
+                                 ? (vm.screeningDiagnostics?.emptyReason ?? "")
+                                 : (vm.watchlistMessage.isEmpty ? "暂无达到 80 分精选门槛的股票，严禁降标凑数。" : vm.watchlistMessage))
                                 .font(.caption)
                                 .foregroundColor(MimiTheme.textMuted)
                         }
@@ -87,7 +89,29 @@ struct StockScreenerView: View {
                         }
                     }
 
-                    // 2. 候补观察（75~79分）
+                    // 2. 全市场选股评分诊断与 Top 5 观察股（不自动触发 DeepSeek）
+                    if let diag = vm.screeningDiagnostics {
+                        ScoringDiagnosticsCard(diag: diag)
+
+                        if !diag.top5WatchStocks.isEmpty {
+                            HStack {
+                                Text("评分最高 Top 5 观察股")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(MimiTheme.warnAmber)
+                                Spacer()
+                                Text("未达 80 分正式精选标准")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
+                            .padding(.top, 4)
+
+                            ForEach(diag.top5WatchStocks) { w in
+                                DiagnosticWatchStockCard(stock: w)
+                            }
+                        }
+                    }
+
+                    // 3. 候补观察（75~79分）
                     if !vm.backupPicks.isEmpty {
                         HStack {
                             Text("候补观察（75~79分 · 仅参考）")
@@ -282,6 +306,146 @@ private struct PickDecisionCard: View {
                 .background(MimiTheme.bgElevated)
                 .cornerRadius(8)
             }
+        }
+        .cardStyle()
+    }
+}
+
+private struct ScoringDiagnosticsCard: View {
+    let diag: ScoringDiagnosticsSummary
+    @State private var expanded: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("全市场选股评分诊断")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                Spacer()
+                Button(expanded ? "收起" : "展开") {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                }
+                .font(.caption.bold())
+                .foregroundColor(MimiTheme.accentBlue)
+            }
+
+            HStack {
+                Text("扫描 \(diag.scannedCount) 只")
+                Spacer()
+                Text("有效 \(diag.validDataCount) 只")
+                    .foregroundColor(MimiTheme.okGreen)
+                Spacer()
+                Text("失败 \(diag.failedDataCount) 只")
+                    .foregroundColor(diag.failedDataCount > 0 ? MimiTheme.warnAmber : MimiTheme.textMuted)
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundColor(.white)
+
+            HStack {
+                Text(String(format: "最高分：%.1f", diag.maxScore))
+                    .foregroundColor(diag.maxScore >= 80 ? MimiTheme.stockUp : MimiTheme.warnAmber)
+                Spacer()
+                Text(String(format: "平均分：%.1f", diag.avgScore))
+                    .foregroundColor(MimiTheme.textMuted)
+                Spacer()
+                Text("门槛：80.0分")
+                    .foregroundColor(MimiTheme.accentBlue)
+            }
+            .font(.caption.bold().monospacedDigit())
+
+            if expanded {
+                Divider().background(MimiTheme.border)
+                Text("评分分布（有效初筛 \(diag.validDataCount) 只）：")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+                HStack(spacing: 6) {
+                    distBadge("80+", count: diag.distribution.ge80, color: MimiTheme.stockUp)
+                    distBadge("75-79", count: diag.distribution.s75to79, color: MimiTheme.warnAmber)
+                    distBadge("70-74", count: diag.distribution.s70to74, color: MimiTheme.accentBlue)
+                    distBadge("60-69", count: diag.distribution.s60to69, color: MimiTheme.textMuted)
+                    distBadge("<60", count: diag.distribution.lt60, color: MimiTheme.textMuted)
+                }
+            }
+        }
+        .cardStyle()
+    }
+
+    private func distBadge(_ label: String, count: Int, color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(label).font(.caption2).foregroundColor(MimiTheme.textMuted)
+            Text("\(count)").font(.caption.bold().monospacedDigit()).foregroundColor(color)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(MimiTheme.bgMain)
+        .cornerRadius(6)
+    }
+}
+
+private struct DiagnosticWatchStockCard: View {
+    let stock: DiagnosticWatchStock
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("观察股，未达到正式精选标准")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(MimiTheme.warnAmber.opacity(0.2))
+                        .foregroundColor(MimiTheme.warnAmber)
+                        .cornerRadius(4)
+
+                    Text("#\(stock.rank) \(stock.name) \(stock.code)")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(format: "%.2f 元 (%+.2f%%)", stock.close, stock.pctChg))
+                        .font(.caption.bold().monospacedDigit())
+                        .foregroundColor(MimiTheme.pnlColor(stock.pctChg))
+                    Text(String(format: "总分 %.1f / 80", stock.score))
+                        .font(.caption.bold().monospacedDigit())
+                        .foregroundColor(stock.score >= 80 ? MimiTheme.stockUp : MimiTheme.warnAmber)
+                }
+            }
+
+            // 6维度评分明细
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(String(format: "趋势 %.0f/25", stock.subScores.trend))
+                    Spacer()
+                    Text(String(format: "量价 %.0f/20", stock.subScores.volAmt))
+                    Spacer()
+                    Text(String(format: "板块 %.0f/20", stock.subScores.sector))
+                }
+                HStack {
+                    Text(String(format: "资金 %.0f/15", stock.subScores.fundFlow))
+                    Spacer()
+                    Text(String(format: "形态 %.0f/15", stock.subScores.pattern))
+                    Spacer()
+                    Text(String(format: "风险扣 -%.0f", stock.subScores.riskDeduct))
+                        .foregroundColor(stock.subScores.riskDeduct > 0 ? MimiTheme.stockDown : MimiTheme.textMuted)
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundColor(.white)
+            .padding(8)
+            .background(MimiTheme.bgMain)
+            .cornerRadius(8)
+
+            Text("未达80分原因：\(stock.below80Reason)")
+                .font(.caption2)
+                .foregroundColor(MimiTheme.warnAmber)
+            Text("数据完整度：\(stock.dataMissingStatus)（不自动调用 DeepSeek）")
+                .font(.caption2)
+                .foregroundColor(MimiTheme.textMuted)
         }
         .cardStyle()
     }

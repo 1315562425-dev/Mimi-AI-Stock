@@ -236,4 +236,57 @@ final class MimiDeepSeekTests: XCTestCase {
         XCTAssertEqual(fallbackCount, 2)
         XCTAssertEqual(transport.callCount, 2)
     }
+
+    func testScoringDiagnosticsSummaryWhenNoFormalPicks() {
+        let scores: [Double] = [78.0, 74.0, 68.0, 62.0, 55.0, 50.0]
+        let candidates: [SelectedCandidate] = scores.enumerated().map { idx, sc in
+            let detail = StockScoreDetail(
+                score: sc,
+                hasSignal: false,
+                reasons: [],
+                riskHints: ["量能一般"],
+                noBuyReason: "未达80分精选门槛",
+                subScores: SubScores(trend: 15, volAmt: 12, sector: 14, fundFlow: 6, pattern: 8, riskDeduct: 2),
+                scoreDisclaimer: ""
+            )
+            let plan = TradePlan(entryLow: 10, entryHigh: 10.5, stopLoss: 9.5, takeProfit: 11.5, qty: 100, posPct: 10, maxLoss: 50, riskReward: 2.0)
+            return SelectedCandidate(
+                rank: idx + 1,
+                code: String(format: "00000%d", idx + 1),
+                name: "测试股\(idx + 1)",
+                sector: idx == 0 ? "" : "半导体",
+                tradeDate: "2026-12-13",
+                close: 10.2,
+                pctChg: 3.1,
+                amount: 2e8,
+                scoreDetail: detail,
+                tradePlan: plan
+            )
+        }
+
+        let diag = ScoringDiagnosticsSummary.build(
+            scannedCount: 5000,
+            stage1Count: 60,
+            validDataCount: 55,
+            failedDataCount: 5,
+            candidates: candidates,
+            formalPickCount: 0,
+            hasSectorData: true,
+            hasIndustryMap: true
+        )
+
+        XCTAssertEqual(diag.scannedCount, 5000)
+        XCTAssertEqual(diag.validDataCount, 55)
+        XCTAssertEqual(diag.failedDataCount, 5)
+        XCTAssertEqual(diag.maxScore, 78.0)
+        XCTAssertEqual(diag.distribution.ge80, 0)
+        XCTAssertEqual(diag.distribution.s75to79, 1)
+        XCTAssertEqual(diag.distribution.s70to74, 1)
+        XCTAssertEqual(diag.distribution.s60to69, 2)
+        XCTAssertEqual(diag.distribution.lt60, 2)
+        XCTAssertEqual(diag.top5WatchStocks.count, 5)
+        XCTAssertEqual(diag.top5WatchStocks[0].score, 78.0)
+        XCTAssertTrue(diag.top5WatchStocks[0].dataMissingStatus.contains("行业映射缺失"))
+        XCTAssertTrue(diag.emptyReason.contains("80 分"))
+    }
 }

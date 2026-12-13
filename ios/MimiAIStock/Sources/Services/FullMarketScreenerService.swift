@@ -1,5 +1,137 @@
 import Foundation
 
+public struct ScoreDistribution: Equatable {
+    public let ge80: Int
+    public let s75to79: Int
+    public let s70to74: Int
+    public let s60to69: Int
+    public let lt60: Int
+}
+
+public struct DiagnosticWatchStock: Identifiable, Equatable {
+    public var id: String { code }
+    public let rank: Int
+    public let code: String
+    public let name: String
+    public let sector: String
+    public let close: Double
+    public let pctChg: Double
+    public let score: Double
+    public let subScores: SubScores
+    public let below80Reason: String
+    public let dataMissingStatus: String
+}
+
+public struct ScoringDiagnosticsSummary: Equatable {
+    public let scannedCount: Int
+    public let stage1Count: Int
+    public let validDataCount: Int
+    public let failedDataCount: Int
+    public let maxScore: Double
+    public let avgScore: Double
+    public let distribution: ScoreDistribution
+    public let top5WatchStocks: [DiagnosticWatchStock]
+    public let emptyReason: String
+
+    public static func build(
+        scannedCount: Int,
+        stage1Count: Int,
+        validDataCount: Int,
+        failedDataCount: Int,
+        candidates: [SelectedCandidate],
+        formalPickCount: Int,
+        hasSectorData: Bool,
+        hasIndustryMap: Bool,
+        fallbackError: String = ""
+    ) -> ScoringDiagnosticsSummary {
+        let scores = candidates.map { $0.scoreDetail.score }
+        let maxS = scores.max() ?? 0.0
+        let avgS = scores.isEmpty ? 0.0 : (scores.reduce(0.0, +) / Double(scores.count))
+
+        let dist = ScoreDistribution(
+            ge80: scores.filter { $0 >= 80.0 }.count,
+            s75to79: scores.filter { $0 >= 75.0 && $0 < 80.0 }.count,
+            s70to74: scores.filter { $0 >= 70.0 && $0 < 75.0 }.count,
+            s60to69: scores.filter { $0 >= 60.0 && $0 < 70.0 }.count,
+            lt60: scores.filter { $0 < 60.0 }.count
+        )
+
+        let top5 = candidates
+            .sorted { $0.scoreDetail.score > $1.scoreDetail.score }
+            .prefix(5)
+            .enumerated()
+            .map { idx, c -> DiagnosticWatchStock in
+                let sub = c.scoreDetail.subScores
+                var weakParts: [String] = []
+                if sub.trend < 15 { weakParts.append(String(format: "趋势%.0f/25", sub.trend)) }
+                if sub.volAmt < 12 { weakParts.append(String(format: "量价%.0f/20", sub.volAmt)) }
+                if sub.sector < 12 { weakParts.append(String(format: "板块%.0f/20", sub.sector)) }
+                if sub.fundFlow < 8 { weakParts.append(String(format: "资金%.0f/15", sub.fundFlow)) }
+                if sub.pattern < 10 { weakParts.append(String(format: "形态%.0f/15", sub.pattern)) }
+                if sub.riskDeduct > 0 { weakParts.append(String(format: "风险扣%.0f", sub.riskDeduct)) }
+
+                let why: String
+                if c.scoreDetail.score >= 80.0 {
+                    why = "已达 80 分门槛"
+                } else if !c.scoreDetail.noBuyReason.isEmpty {
+                    why = c.scoreDetail.noBuyReason + (weakParts.isEmpty ? "" : "（\(weakParts.joined(separator: "、"))）")
+                } else if !weakParts.isEmpty {
+                    why = "主要短板：\(weakParts.joined(separator: "、"))"
+                } else {
+                    why = "综合得分 \(String(format: "%.1f", c.scoreDetail.score)) 分，未达 80 分门槛"
+                }
+
+                var missing: [String] = []
+                if !hasSectorData { missing.append("板块热度缺失") }
+                if !hasIndustryMap || c.sector.isEmpty { missing.append("行业映射缺失") }
+                let missingStr = missing.isEmpty ? "行情与K线完整" : missing.joined(separator: "、")
+
+                return DiagnosticWatchStock(
+                    rank: idx + 1,
+                    code: c.code,
+                    name: c.name,
+                    sector: c.sector,
+                    close: c.close,
+                    pctChg: c.pctChg,
+                    score: c.scoreDetail.score,
+                    subScores: sub,
+                    below80Reason: why,
+                    dataMissingStatus: missingStr
+                )
+            }
+
+        let emptyMsg: String
+        if !fallbackError.isEmpty {
+            emptyMsg = "空仓原因：\(fallbackError)"
+        } else if formalPickCount > 0 {
+            emptyMsg = ""
+        } else if scannedCount == 0 {
+            emptyMsg = "空仓原因：未能获取全市场行情快照。"
+        } else if stage1Count == 0 {
+            emptyMsg = "空仓原因：全市场 \(scannedCount) 只股票经初筛（涨幅/成交额/换手率/ST过滤）后无符合短线条件的标的。"
+        } else if candidates.isEmpty {
+            emptyMsg = "空仓原因：初筛 \(stage1Count) 只股票中有效K线 \(validDataCount) 只、失败 \(failedDataCount) 只，无有效评分标的。"
+        } else {
+            emptyMsg = String(
+                format: "空仓原因：全市场扫描 %d 只，有效评分 %d 只，最高分仅 %.1f 分（均分 %.1f），无标的达到 80 分正式精选门槛，按风控规则保持空仓。",
+                scannedCount, candidates.count, maxS, avgS
+            )
+        }
+
+        return ScoringDiagnosticsSummary(
+            scannedCount: scannedCount,
+            stage1Count: stage1Count,
+            validDataCount: validDataCount,
+            failedDataCount: failedDataCount,
+            maxScore: maxS,
+            avgScore: avgS,
+            distribution: dist,
+            top5WatchStocks: top5,
+            emptyReason: emptyMsg
+        )
+    }
+}
+
 public struct FullScreenOutcome {
     public let tradeDate: String
     public let candidates: [SelectedCandidate]
@@ -13,6 +145,7 @@ public struct FullScreenOutcome {
     public let scannedCount: Int
     public let stage1Count: Int
     public let error: String
+    public let diagnostics: ScoringDiagnosticsSummary
 }
 
 /// 全市场两阶段选股 + 板块热点 + 自动驾驶观察名单服务（对应 strategies/screener.py + sectors.py）
@@ -61,11 +194,17 @@ public final class FullMarketScreenerService {
         progress?(0, 100, "正在获取全市场行情快照...")
         let spotRes = await repo.provider.spotAll(isTradingDay: isTD)
         guard spotRes.ok && !spotRes.items.isEmpty else {
+            let errStr = spotRes.error.isEmpty ? "全市场行情获取失败" : spotRes.error
+            let diag = ScoringDiagnosticsSummary.build(
+                scannedCount: 0, stage1Count: 0, validDataCount: 0, failedDataCount: 0,
+                candidates: [], formalPickCount: 0,
+                hasSectorData: !scoredSectors.isEmpty, hasIndustryMap: false, fallbackError: errStr
+            )
             return FullScreenOutcome(
                 tradeDate: td, candidates: [], finalPicks: [], hotSectors: scoredSectors,
                 regime: regime, watchlist: [], watchlistMessage: "全市场行情获取失败",
                 source: spotRes.source, dataType: spotRes.dataType, scannedCount: 0, stage1Count: 0,
-                error: spotRes.error.isEmpty ? "全市场行情获取失败" : spotRes.error
+                error: errStr, diagnostics: diag
             )
         }
 
@@ -86,11 +225,16 @@ public final class FullMarketScreenerService {
         }
 
         guard !preFiltered.isEmpty else {
+            let diag = ScoringDiagnosticsSummary.build(
+                scannedCount: scanned, stage1Count: 0, validDataCount: 0, failedDataCount: 0,
+                candidates: [], formalPickCount: 0,
+                hasSectorData: !scoredSectors.isEmpty, hasIndustryMap: false
+            )
             return FullScreenOutcome(
                 tradeDate: td, candidates: [], finalPicks: [], hotSectors: scoredSectors,
                 regime: regime, watchlist: [], watchlistMessage: "初筛后无符合条件的股票，建议空仓观察",
                 source: spotRes.source, dataType: spotRes.dataType, scannedCount: scanned, stage1Count: 0,
-                error: ""
+                error: "", diagnostics: diag
             )
         }
 
@@ -122,10 +266,14 @@ public final class FullMarketScreenerService {
         }()
 
         var stockInputs: [StockInput] = []
+        var failedDataCount = 0
         for (idx, q) in stage1.enumerated() {
             progress?(idx + 1, stage1.count, "正在分析 \(q.code) \(q.name) (\(idx + 1)/\(stage1.count))")
             var (bars, _, _) = await repo.getHist(code: q.code, days: 120)
-            if bars.count < 25 { continue }
+            if bars.count < 25 {
+                failedDataCount += 1
+                continue
+            }
 
             // 盘中用实时快照合成当日临时 K 线（不写历史库）
             if spotRes.dataType == "realtime", let lastDate = bars.last?.date, lastDate < todayDash, q.open > 0 {
@@ -176,6 +324,17 @@ public final class FullMarketScreenerService {
             regime: regime,
             dataStatus: spotRes.statusLabel
         )
+        let formalCount = watchlist.filter { $0.score >= 80.0 }.count
+        let diag = ScoringDiagnosticsSummary.build(
+            scannedCount: scanned,
+            stage1Count: stage1.count,
+            validDataCount: stockInputs.count,
+            failedDataCount: failedDataCount,
+            candidates: selResult.candidates,
+            formalPickCount: formalCount,
+            hasSectorData: !scoredSectors.isEmpty,
+            hasIndustryMap: !industryMap.isEmpty
+        )
 
         return FullScreenOutcome(
             tradeDate: actualDate,
@@ -189,7 +348,8 @@ public final class FullMarketScreenerService {
             dataType: spotRes.dataType,
             scannedCount: scanned,
             stage1Count: stage1.count,
-            error: ""
+            error: "",
+            diagnostics: diag
         )
     }
 }

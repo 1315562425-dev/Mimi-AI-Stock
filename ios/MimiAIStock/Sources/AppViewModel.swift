@@ -55,6 +55,7 @@ final class AppViewModel: ObservableObject {
     // DeepSeek 官方 API & 精选分级状态
     @Published var formalPicks: [WatchlistItem] = []
     @Published var backupPicks: [WatchlistItem] = []
+    @Published var screeningDiagnostics: ScoringDiagnosticsSummary? = nil
     @Published var stockAIResults: [String: DeepSeekStockAnalysis] = [:]
     @Published var analyzingCodes: Set<String> = []
     @Published var deepSeekConfigured: Bool = false
@@ -176,6 +177,7 @@ final class AppViewModel: ObservableObject {
         watchlist = outcome.watchlist
         formalPicks = Array(outcome.watchlist.filter { $0.score >= 80.0 }.prefix(5))
         backupPicks = outcome.watchlist.filter { $0.score >= 75.0 && $0.score < 80.0 }
+        screeningDiagnostics = outcome.diagnostics
         watchlistMessage = outcome.watchlistMessage.isEmpty ? outcome.error : outcome.watchlistMessage
         if outcome.error.isEmpty {
             screenerStatusText = "扫描 \(outcome.scannedCount) 只 · 初筛 \(outcome.stage1Count) 只 · 正式精选 \(formalPicks.count) 只 · \(outcome.source)"
