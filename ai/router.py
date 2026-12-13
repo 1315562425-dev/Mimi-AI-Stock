@@ -37,6 +37,29 @@ TEXT_SUMMARY_SCHEMA: dict = {
     "additionalProperties": False,
 }
 
+CANDIDATE_COMPARE_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": ["买入", "观望", "回避"]},
+        "risk_level": {"type": "string", "enum": ["低", "中", "高"]},
+        "major_risk": {"type": "boolean"},
+        "major_risk_note": {"type": "string"},
+        "market_env": {"type": "string"},
+        "sector_continuity": {"type": "string"},
+        "volume_price_trend": {"type": "string"},
+        "bull_and_risks": {"type": "string"},
+        "no_chase_condition": {"type": "string"},
+        "keep_watching": {"type": "string", "enum": ["继续观察", "谨慎观察", "放弃观察"]},
+        "evidence_and_time": {"type": "string"},
+    },
+    "required": [
+        "decision", "risk_level", "major_risk", "major_risk_note",
+        "market_env", "sector_continuity", "volume_price_trend",
+        "bull_and_risks", "no_chase_condition", "keep_watching", "evidence_and_time",
+    ],
+    "additionalProperties": False,
+}
+
 # DeepSeek 官方 deepseek-flash 价格 (USD / 1M tokens)
 DEEPSEEK_PRICING_USD_PER_1M = {
     "deepseek-flash": {
@@ -112,6 +135,9 @@ def validate_structured_json(raw_text: str, schema: dict) -> tuple[bool, dict | 
                 return False, None, f"字段 {key} 必须为非空字符串"
             if "enum" in spec and val not in spec["enum"]:
                 return False, None, f"字段 {key} 值 {val} 不在允许枚举 {spec['enum']}"
+        elif expected_type == "boolean":
+            if not isinstance(val, bool):
+                return False, None, f"字段 {key} 必须为布尔值"
         elif expected_type == "array":
             if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
                 return False, None, f"字段 {key} 必须为字符串数组"

@@ -11,7 +11,7 @@ import json
 import pandas as pd
 
 from ai.llm_client import LLMClient
-from ai.router import AIModelRouter, STOCK_ANALYSIS_SCHEMA, TEXT_SUMMARY_SCHEMA
+from ai.router import CANDIDATE_COMPARE_SCHEMA, AIModelRouter, STOCK_ANALYSIS_SCHEMA, TEXT_SUMMARY_SCHEMA
 from config.settings import get_settings
 from database.db import Database, now_str
 from strategies.indicators import add_indicators
@@ -330,3 +330,129 @@ class AIAnalyzer:
             txt = f"[{routed['provider']} | 来源:{source} @ {published_at}]\n{d['summary']}\n风险：{'；'.join(d['risk_points'])}\n提示：{d['action_hint']}"
             return {"ok": True, "provider": routed["provider"], "data": d, "text": txt}
         return {"ok": False, "provider": "rule", "text": f"来源:{source} @ {published_at} | 摘要：{content[:120]}（模型未启用或已降级：{routed.get('reason', '')}）"}
+
+    # ------------------------------------------------------------------ 阶段2：量化引擎 + AI 独立意见对照
+    @staticmethod
+    def _alignment_label(quant_signal: int, quant_score: float, ai_decision: str) -> str:
+        quant_bull = (int(quant_signal) == 1 and float(quant_score) >= 60.0)
+        if quant_bull and ai_decision == "买入":
+            return "一致(偏积极)"
+        if (not quant_bull) and ai_decision in ("观望", "回避"):
+            return "一致(偏谨慎)"
+        if quant_bull and ai_decision in ("观望", "回避"):
+            return "分歧(AI偏谨慎)"
+        return "分歧(AI偏积极)"
+
+    def compare_quant_and_ai(
+        self,
+        candidates: list[dict],
+        market_regime: str = "震荡",
+        data_source: str = "unknown",
+        data_time: str = "",
+        max_n: int = 5,
+    ) -> list[dict]:
+        """对每日 3~5 只候选股生成独立 AI 对照意见（不修改任何量化评分、止损、仓位或交易规则）。"""
+        results: list[dict] = []
+        for row in (candidates or [])[:max_n]:
+            code = str(row.get("code", "")).zfill(6)
+            name = str(row.get("name", code))
+            td = str(row.get("trade_date", data_time or now_str()[:10]))
+            score = float(row.get("score") or 0.0)
+            sig = int(row.get("signal") or 0)
+            close = float(row.get("close") or 0.0)
+            pct_chg = float(row.get("pct_chg") or 0.0)
+            sector = str(row.get("sector") or "未知")
+            sec_rank = row.get("sector_rank")
+            vol_ratio = row.get("vol_ratio")
+            rsi14 = row.get("rsi14")
+            reasons = str(row.get("reasons") or "")
+            risk_hint = str(row.get("risk_hint") or "")
+            entry_low = row.get("entry_low")
+            entry_high = row.get("entry_high")
+            stop_loss = row.get("stop_loss")
+            take_profit = row.get("take_profit")
+
+            facts = {
+                "代码": code, "名称": name, "日期": td,
+                "收盘价": close, "涨跌幅%": pct_chg,
+                "量化评分": score, "量化信号": sig,
+                "所属行业": sector, "行业排名": sec_rank,
+                "量比": vol_ratio, "RSI14": rsi14,
+                "技术依据": reasons, "量化风险提示": risk_hint,
+                "买入区间": f"{entry_low}~{entry_high}",
+                "止损": stop_loss, "止盈": take_profit,
+                "大盘环境": market_regime,
+                "数据来源": data_source, "数据时间": data_time or td,
+            }
+            input_summary = f"{code} {name} 收盘{close}({pct_chg:+.2f}%) 评分{score} 行业{sector} 量比{vol_ratio}"
+
+            # 规则引擎保底模板
+            quant_bull = (sig == 1 and score >= 60.0)
+            rule_dec = "买入" if (quant_bull and market_regime != "偏弱" and (rsi14 is None or float(rsi14) <= 78)) else ("观望" if score >= 50 else "回避")
+            has_major_risk = bool((rsi14 is not None and float(rsi14) > 80) or pct_chg > 8.5 or (market_regime == "偏弱" and score < 75))
+            rule_major_note = "存在超买/高位追涨或弱市分歧风险，谨防回撤" if has_major_risk else "未发现重大一票否决风险，仍需严格执行止损"
+            rule_data = {
+                "decision": rule_dec,
+                "risk_level": "高" if has_major_risk else ("低" if score >= 75 else "中"),
+                "major_risk": has_major_risk,
+                "major_risk_note": rule_major_note,
+                "market_env": f"大盘环境【{market_regime}】，建议控制仓位与单笔2%风险。",
+                "sector_continuity": f"所属行业【{sector}】（排名 {sec_rank if sec_rank is not None else '未知'}），需观察次日板块前排资金承接。",
+                "volume_price_trend": f"量化依据：{reasons or '暂无'}；量比 {vol_ratio}，RSI14={rsi14}。",
+                "bull_and_risks": f"优势：{reasons or '均线结构尚可'}；风险：{risk_hint or '防范大盘波动'}。",
+                "no_chase_condition": f"若次日高开超过买入区间上沿 {entry_high} 元或放量滞涨，禁止追高。",
+                "keep_watching": "继续观察" if quant_bull else "谨慎观察",
+                "evidence_and_time": f"依据量化事实表（来源：{data_source}，时间：{data_time or td}）。",
+            }
+
+            used_provider = "rule"
+            cached = False
+            ai_data = rule_data
+            if self.client.is_llm_configured():
+                routed = self.router.route(
+                    task_type="stock_explain",
+                    subject_id=f"cmp_{code}_{td}",
+                    system_prompt=(
+                        "你是A股短线量化独立风控与解释助手。请严格基于提供的真实JSON输出结构化对照意见。"
+                        "严禁编造价格、公告或新闻；严禁把评分解释为上涨概率或确定性预测；严禁修改止损、止盈与仓位。"
+                    ),
+                    facts=facts,
+                    schema=CANDIDATE_COMPARE_SCHEMA,
+                )
+                if routed.get("ok") and routed.get("data"):
+                    ai_data = routed["data"]
+                    used_provider = routed["provider"]
+                    cached = bool(routed.get("cached", False))
+
+            alignment = self._alignment_label(sig, score, ai_data["decision"])
+            results.append({
+                "code": code,
+                "name": name,
+                "trade_date": td,
+                # 量化栏（完全保留原值）
+                "quant_score": score,
+                "quant_signal": sig,
+                "quant_opinion": "买入参考" if quant_bull else "观望/不达标",
+                "close": close,
+                "pct_chg": pct_chg,
+                "entry_zone": f"{entry_low} ~ {entry_high}",
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                # AI 独立意见栏
+                "ai_decision": ai_data["decision"],
+                "ai_risk_level": ai_data["risk_level"],
+                "major_risk": bool(ai_data["major_risk"]),
+                "major_risk_note": ai_data["major_risk_note"],
+                "keep_watching": ai_data["keep_watching"],
+                "alignment": alignment,
+                "ai_detail": ai_data,
+                # 审计与元数据
+                "model_name": used_provider,
+                "generated_at": now_str(),
+                "data_source": data_source,
+                "data_time": data_time or td,
+                "input_summary": input_summary,
+                "cached": cached,
+                "facts": facts,
+            })
+        return results

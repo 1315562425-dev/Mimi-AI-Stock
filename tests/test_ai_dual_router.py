@@ -136,3 +136,61 @@ def test_deepseek_pricing_and_missing_news_guard():
     ai = AIAnalyzer(db, client=LLMClient({"provider": "rule"}))
     bad_news = ai.analyze_news_or_announcement("000001", "", "公告", "2026-12-13", "正文")
     assert not bad_news["ok"] and "资料不足" in bad_news["text"]
+
+
+def test_quant_and_ai_compare_alignment_cache_and_fallback():
+    db = Database(":memory:")
+    cand = {
+        "trade_date": "2026-12-13", "code": "000001", "name": "平安银行",
+        "score": 82.0, "signal": 1, "close": 11.20, "pct_chg": 3.5,
+        "sector": "银行", "sector_rank": 3, "vol_ratio": 1.8, "rsi14": 62.0,
+        "reasons": "均线多头排列；放量突破", "risk_hint": "控制仓位",
+        "entry_low": 11.09, "entry_high": 11.42, "stop_loss": 10.64, "take_profit": 12.32,
+    }
+
+    # 1. Ollama 离线时自动回退规则引擎，不修改任何量化参数
+    offline_cfg = {"provider": "dual", "ollama_url": "http://127.0.0.1:19999", "ollama_model": "qwen3:8b", "timeout": 1}
+    ai_off = AIAnalyzer(db, client=LLMClient(offline_cfg))
+    res_off = ai_off.compare_quant_and_ai([cand], market_regime="震荡", data_source="eastmoney", data_time="2026-12-13 15:00:00")
+    assert len(res_off) == 1
+    r0 = res_off[0]
+    assert r0["model_name"] == "rule"
+    assert r0["quant_score"] == 82.0 and r0["stop_loss"] == 10.64 and r0["take_profit"] == 12.32
+    assert r0["alignment"] == "一致(偏积极)"
+    assert all(k in r0["ai_detail"] for k in (
+        "market_env", "sector_continuity", "volume_price_trend",
+        "bull_and_risks", "no_chase_condition", "keep_watching", "evidence_and_time"
+    ))
+
+    # 2. 模拟 Ollama 返回「回避 + 重大风险」，验证分歧标记与缓存刷新机制
+    ai_mock = AIAnalyzer(db, client=LLMClient({"provider": "dual", "ollama_url": "http://127.0.0.1:11434", "ollama_model": "qwen3:8b"}))
+    ollama_json = json.dumps({
+        "decision": "回避", "risk_level": "高", "major_risk": True,
+        "major_risk_note": "高位放量滞涨，存在分歧风险",
+        "market_env": "大盘震荡分化", "sector_continuity": "板块轮动较快",
+        "volume_price_trend": "放量冲高回落", "bull_and_risks": "利好兑现风险",
+        "no_chase_condition": "高开超11.42不追", "keep_watching": "谨慎观察",
+        "evidence_and_time": "依据2026-12-13收盘数据",
+    }, ensure_ascii=False)
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"message": {"content": ollama_json}, "prompt_eval_count": 100, "eval_count": 80, "eval_duration": 1_000_000_000}
+
+    with patch("ai.llm_client.requests.post", return_value=mock_resp) as m_post:
+        c1 = ai_mock.compare_quant_and_ai([cand], market_regime="震荡", data_source="eastmoney", data_time="2026-12-13 15:00:00")
+        assert c1[0]["alignment"] == "分歧(AI偏谨慎)"
+        assert c1[0]["major_risk"] is True
+        assert c1[0]["quant_score"] == 82.0
+        assert not c1[0]["cached"]
+        assert m_post.call_count == 1
+
+        # 相同输入命中缓存
+        c2 = ai_mock.compare_quant_and_ai([cand], market_regime="震荡", data_source="eastmoney", data_time="2026-12-13 15:00:00")
+        assert c2[0]["cached"]
+        assert m_post.call_count == 1
+
+        # 行情价格变化后触发重新分析
+        cand_changed = dict(cand, close=11.55, pct_chg=6.7)
+        c3 = ai_mock.compare_quant_and_ai([cand_changed], market_regime="震荡", data_source="eastmoney", data_time="2026-12-13 15:00:00")
+        assert not c3[0]["cached"]
+        assert m_post.call_count == 2

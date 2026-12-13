@@ -531,10 +531,46 @@ class MainWindow(QMainWindow):
         self.scr_progress.setVisible(False)
         lay.addWidget(self.scr_progress)
 
+        split = QSplitter(Qt.Orientation.Vertical)
+
         self.tbl_screener = QTableWidget()
         self.tbl_screener.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        lay.addWidget(self.tbl_screener, 1)
+        split.addWidget(self.tbl_screener)
 
+        # 量化引擎 + AI 独立意见对照分栏面板（不混合评分，不修改止损仓位）
+        cmp_box = QFrame()
+        cmp_box.setObjectName("Card")
+        cmp_lay = QVBoxLayout(cmp_box)
+        cmp_lay.setContentsMargins(10, 8, 10, 8)
+
+        cmp_hdr = QHBoxLayout()
+        lbl_cmp = QLabel("量化引擎 + AI 独立意见对照（分栏展示 · 评分不代表上涨概率）")
+        lbl_cmp.setStyleSheet("font-weight:bold; color:#58a6ff;")
+        cmp_hdr.addWidget(lbl_cmp)
+        cmp_hdr.addStretch()
+        self.btn_cmp_deepseek = QPushButton("DeepSeek 第二意见复核")
+        self.btn_cmp_deepseek.clicked.connect(self._compare_deepseek_second_opinion)
+        cmp_hdr.addWidget(self.btn_cmp_deepseek)
+        cmp_lay.addLayout(cmp_hdr)
+
+        cmp_split = QSplitter(Qt.Orientation.Horizontal)
+        self.tbl_quant_ai_compare = QTableWidget()
+        self.tbl_quant_ai_compare.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_quant_ai_compare.itemSelectionChanged.connect(self._on_compare_row_selected)
+        cmp_split.addWidget(self.tbl_quant_ai_compare)
+
+        self.txt_compare_detail = QPlainTextEdit()
+        self.txt_compare_detail.setReadOnly(True)
+        self.txt_compare_detail.setPlaceholderText("扫描完成后将在此分栏展示 3~5 只候选股的 AI 7 项独立意见与重大风险提示...")
+        cmp_split.addWidget(self.txt_compare_detail)
+        cmp_split.setSizes([560, 440])
+        cmp_lay.addWidget(cmp_split, 1)
+
+        split.addWidget(cmp_box)
+        split.setSizes([340, 260])
+        lay.addWidget(split, 1)
+
+        self._last_compare_list: list[dict] = []
         cached = self.screener.load_cached()
         if not cached.empty:
             self._show_screener_df(cached)
@@ -566,20 +602,36 @@ class MainWindow(QMainWindow):
             out = self.screener.scan(hot_sectors=hot, industry_map=ind_map, lhb_map=lhb_map)
             if not out.candidates.empty:
                 self.tracker.save_daily_signals(out.candidates, strategy_ver="v2.0", top_n=20)
-            return out
+                pick_df = out.final_picks if (out.final_picks is not None and not out.final_picks.empty) else out.candidates.head(5)
+                idx_res = self.repo.index_spot(ttl=20)
+                mkt_regime = self.ai.analyze_market(
+                    idx_res.df if idx_res.ok else pd.DataFrame(), {}, sec_out["industry"]
+                ).get("regime", "震荡")
+                cmp_list = self.ai.compare_quant_and_ai(
+                    pick_df.to_dict("records"),
+                    market_regime=mkt_regime,
+                    data_source=out.source,
+                    data_time=out.trade_date,
+                    max_n=5,
+                )
+            else:
+                cmp_list = []
+            return out, cmp_list
 
-        def done(out):
+        def done(res):
+            out, cmp_list = res
             self.btn_scan.setEnabled(True)
             self.scr_progress.setVisible(False)
             if out.error and out.candidates.empty:
                 QMessageBox.information(self, "选股提示", out.error)
                 return
             self._show_screener_df(out.candidates)
+            self._show_compare_list(cmp_list)
             self.lbl_scr_info.setText(
                 f"日期 {out.trade_date} | 初筛 {out.stage1_count}/{out.scanned_count} | 精选 {len(out.candidates)} | 源:{out.source}({out.data_type})"
             )
             self._load_cached_home()
-            self.statusBar().showMessage(f"选股完成，共 {len(out.candidates)} 只候选股")
+            self.statusBar().showMessage(f"选股与 AI 对照完成，共 {len(out.candidates)} 只候选股")
 
         def err(msg):
             self.btn_scan.setEnabled(True)
@@ -587,6 +639,80 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "选股失败", msg)
 
         self._run_bg(task, done, err, "正在执行全市场强势股扫描...")
+
+    def _show_compare_list(self, cmp_list: list[dict]) -> None:
+        self._last_compare_list = cmp_list or []
+        if not self._last_compare_list:
+            self.tbl_quant_ai_compare.setRowCount(0)
+            self.txt_compare_detail.setPlainText("本次暂无候选股对照结果。")
+            return
+        rows = [
+            {
+                "code": c["code"],
+                "name": c["name"],
+                "quant_score": c["quant_score"],
+                "quant_opinion": c["quant_opinion"],
+                "ai_decision": c["ai_decision"],
+                "alignment": c["alignment"],
+                "keep_watching": c["keep_watching"],
+                "major_risk_flag": "⚠️ 重大风险" if c["major_risk"] else "正常",
+                "model_name": c["model_name"] + ("(缓存)" if c.get("cached") else ""),
+                "data_time": c["data_time"],
+            }
+            for c in self._last_compare_list
+        ]
+        fill_table(
+            self.tbl_quant_ai_compare, pd.DataFrame(rows),
+            [("code", "代码"), ("name", "名称"), ("quant_score", "量化评分"), ("quant_opinion", "量化意见"),
+             ("ai_decision", "AI独立意见"), ("alignment", "一致性"), ("keep_watching", "观察建议"),
+             ("major_risk_flag", "重大风险"), ("model_name", "模型"), ("data_time", "数据时间")],
+        )
+        self.tbl_quant_ai_compare.selectRow(0)
+        self._on_compare_row_selected()
+
+    def _on_compare_row_selected(self) -> None:
+        r = self.tbl_quant_ai_compare.currentRow()
+        if r < 0 or r >= len(getattr(self, "_last_compare_list", [])):
+            return
+        c = self._last_compare_list[r]
+        d = c["ai_detail"]
+        risk_banner = f"⚠️ 【重大风险警示】{c['major_risk_note']}\n" if c["major_risk"] else f"风险提示：{c['major_risk_note']}\n"
+        txt = (
+            f"【{c['code']} {c['name']}】一致性：{c['alignment']}\n"
+            f"量化栏：评分 {c['quant_score']} | {c['quant_opinion']} | 区间 {c['entry_zone']} | 止损 {c['stop_loss']} | 止盈 {c['take_profit']}\n"
+            f"AI 栏：{c['ai_decision']} | 风险 {c['ai_risk_level']} | {c['keep_watching']}\n"
+            f"{risk_banner}"
+            f"{'-' * 42}\n"
+            f"1. 市场环境判断：{d['market_env']}\n"
+            f"2. 板块持续性分析：{d['sector_continuity']}\n"
+            f"3. 量价和趋势解释：{d['volume_price_trend']}\n"
+            f"4. 潜在利好与风险：{d['bull_and_risks']}\n"
+            f"5. 不适合追高的情况：{d['no_chase_condition']}\n"
+            f"6. 是否建议继续观察：{c['keep_watching']}\n"
+            f"7. 结论依据与时间：{d['evidence_and_time']}\n"
+            f"{'-' * 42}\n"
+            f"模型：{c['model_name']} | 生成：{c['generated_at']} | 来源：{c['data_source']}\n"
+            f"输入摘要：{c['input_summary']}"
+        )
+        self.txt_compare_detail.setPlainText(txt)
+
+    def _compare_deepseek_second_opinion(self) -> None:
+        r = self.tbl_quant_ai_compare.currentRow()
+        if r < 0 or r >= len(getattr(self, "_last_compare_list", [])):
+            QMessageBox.information(self, "提示", "请先在对照表中选中一只候选股")
+            return
+        facts = self._last_compare_list[r]["facts"]
+
+        def task():
+            return self.ai.second_opinion_stock(facts, is_manual=True)
+
+        def done(res):
+            prev = self.txt_compare_detail.toPlainText()
+            self.txt_compare_detail.setPlainText(f"{prev}\n\n{'=' * 40}\n{res['text']}")
+            self._refresh_ai_budget_label()
+            self.statusBar().showMessage("DeepSeek 第二意见复核完成")
+
+        self._run_bg(task, done, status_msg="正在请求 DeepSeek 第二意见复核...")
 
     def _selected_screener_row(self):
         r = self.tbl_screener.currentRow()
