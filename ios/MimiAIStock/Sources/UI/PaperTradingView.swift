@@ -154,14 +154,13 @@ struct PaperTradingView: View {
 
     private func tradeRow(_ tr: PaperTradeRecord) -> some View {
         let sellText = tr.sellPrice.map { String(format: " → 卖 %@ @ %.2f", tr.sellDate, $0) } ?? ""
-        let feeTotal = tr.buyFee + tr.sellFee + tr.sellTax
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(tr.name) \(tr.code) · \(tr.qty)股 [\(tr.status)]")
                     .font(.caption.bold()).foregroundColor(.white)
                 Text("买 \(tr.buyDate) @ \(String(format: "%.2f", tr.buyPrice))\(sellText)")
                     .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
-                Text(String(format: "手续费+印花税：¥%.2f", feeTotal))
+                Text(String(format: "买入手续费：¥%.2f", tr.buyFee))
                     .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
             }
             Spacer()
