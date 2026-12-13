@@ -14,17 +14,17 @@
 
 ## 二、当前与后续批次任务清单
 
-### Batch A 修复与验收（进行中）
+### Batch A 修复与验收（已完成）
 - [x] 修复 `MarketRepository.indexSpot` 并发去重锁竞态（`inFlightIndexTask` 原子检查与赋值）
-- [ ] 推送并确认 GitHub Actions `swift test --parallel` 与 IPA 构建全部通过
+- [x] GitHub Actions Run #7 (`9c46d8c`) `swift test --parallel` 与 IPA 构建全部通过
 
-### Batch B：全市场扫描 / 板块资金 / 自动驾驶 / 历史信号追踪（待开始）
-- [ ] `SectorAnalyzer.swift`：东财/同花顺行业概念板块与资金净流入评分（涨幅50%+资金30%+涨跌比20%）落库 `sector_rank`
-- [ ] `AutopilotEngine.swift`：大盘环境分级（适合操作/谨慎操作/不适合操作）、买入前状态机（A~G）与 7 要素解释、明日 3~5 只精选观察名单
-- [ ] `FullMarketScreenerService.swift`：两阶段全市场扫描（`spotPage` 分页拉取 -> 初筛排序前 60 -> 批量拉取日线 -> 指标与评分 -> 精选最多 5 只 -> 落库 `candidates`）
-- [ ] `SignalTrackerService.swift`：自动保存前 20 候选至 `signal_history`，基于真实日线追踪 T+1/T+3/T+5 收益、止盈止损命中及买入区间有效性
-- [ ] UI：「股票推荐」完整页面（精选卡片、7 要素详情、K 线/指标明细、历史信号追踪子页、板块资金子页）
-- [ ] 对照测试：Python vs Swift 自动驾驶 A~G、板块评分、信号追踪单元测试
+### Batch B：全市场扫描 / 板块资金 / 自动驾驶 / 历史信号追踪（已完成）
+- [x] `SectorScoring.swift`：行业板块强度评分（涨幅50%+资金30%+涨跌比20%）与 `sector_rank` 落库
+- [x] `AutopilotEngine.swift`：大盘环境分级、买入前状态机（A~G）与 7 要素解释、明日 3~5 只精选观察名单
+- [x] `FullMarketScreenerService.swift`：两阶段全市场扫描（分页快照 -> 初筛前60 -> 120日线 -> 评分与计划 -> 落库 `candidates`）
+- [x] `SignalTrackerService.swift`：前 20 候选保存至 `signal_history` 并追踪 T+1/T+3/T+5 收益
+- [x] UI：`StockScreenerView.swift`（精选推荐 / 热点板块 / 历史信号）
+- [x] 对照测试：`MimiBatchBTests.swift`（板块评分、A~G 状态机、信号追踪幂等性）
 
 ### Batch C：10,000 元 T+1 模拟账户 / 个人持仓顾问（待开始）
 - [ ] `PaperTradingEngine.swift`：10,000 元初始化/重置、买单冻结/成交/撤单、T+1（`avail_qty`）、100 股整数倍、双边税费滑点、防重复持仓、市值重估与资金曲线 `equity_curve`

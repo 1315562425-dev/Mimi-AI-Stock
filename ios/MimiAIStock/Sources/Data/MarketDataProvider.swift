@@ -234,6 +234,78 @@ public final class MarketDataProvider {
         )
     }
 
+    // MARK: - 4. 全市场分页汇总与板块快照
+    public func spotAll(maxPages: Int = 55, pageSize: Int = 100, isTradingDay: Bool = true) async -> DataResult<SpotQuote> {
+        var all: [SpotQuote] = []
+        var usedSource = "eastmoney"
+        var lastStatus = "延迟"
+        var lastSrcTime = ""
+        var totalMs = 0
+        var lastErr = ""
+
+        for p in 1...maxPages {
+            let res = await spotPage(page: p, pageSize: pageSize, isTradingDay: isTradingDay)
+            if !res.ok {
+                lastErr = res.error
+                break
+            }
+            usedSource = res.source
+            lastStatus = res.statusLabel
+            if !res.sourceTime.isEmpty { lastSrcTime = res.sourceTime }
+            totalMs += res.respMs
+            all.append(contentsOf: res.items)
+            if res.items.count < pageSize { break }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+        }
+
+        if all.isEmpty {
+            return DataResult(
+                items: [], source: usedSource, dataset: "spot_all", dataType: Self.snapshotType(isTradingDay: isTradingDay),
+                fetchedAt: MimiDatabase.nowString(), ok: false, error: lastErr.isEmpty ? "全市场行情为空" : lastErr,
+                sourceTime: "", recvTime: MimiDatabase.nowString(), granularity: "snapshot", latencySec: nil, respMs: totalMs, statusLabel: "缺失"
+            )
+        }
+        return DataResult(
+            items: all, source: usedSource, dataset: "spot_all", dataType: Self.snapshotType(isTradingDay: isTradingDay),
+            fetchedAt: MimiDatabase.nowString(), ok: true, error: "",
+            sourceTime: lastSrcTime, recvTime: MimiDatabase.nowString(), granularity: "snapshot", latencySec: nil, respMs: totalMs, statusLabel: lastStatus
+        )
+    }
+
+    public func sectorList(kind: String = "industry", isTradingDay: Bool = true) async -> DataResult<SectorQuote> {
+        let dtype = Self.snapshotType(isTradingDay: isTradingDay)
+        let fs = (kind == "industry") ? "m:90+t:2+f:!50" : "m:90+t:3+f:!50"
+        return await callWithFallback(
+            dataset: "sector_\(kind)", defaultSource: "eastmoney", dataType: dtype,
+            attempts: [
+                ("eastmoney", "em_push2", {
+                    let url = URL(string: "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs=\(fs)&fields=f2,f3,f8,f12,f14,f104,f105,f128,f136")!
+                    let data = try await self.fetchData(url: url, referer: "https://quote.eastmoney.com/")
+                    let items = try Self.parseEastmoneySectors(data: data)
+                    return (items, "")
+                })
+            ]
+        )
+    }
+
+    public static func parseEastmoneySectors(data: Data) throws -> [SectorQuote] {
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let diff = (obj?["data"] as? [String: Any])?["diff"] as? [[String: Any]] ?? []
+        return diff.compactMap { row in
+            guard let name = row["f14"] as? String, !name.isEmpty else { return nil }
+            return SectorQuote(
+                name: name,
+                boardCode: String(describing: row["f12"] ?? ""),
+                pctChg: asDouble(row["f3"]) ?? 0.0,
+                turnover: asDouble(row["f8"]),
+                upCount: (row["f104"] as? Int),
+                downCount: (row["f105"] as? Int),
+                leader: (row["f128"] as? String) ?? "",
+                leaderPct: asDouble(row["f136"])
+            )
+        }
+    }
+
     // MARK: - 解析器（静态公开，方便单元测试）
     public static func parseEastmoneyIndexSpot(data: Data) throws -> [IndexQuote] {
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]

@@ -41,15 +41,10 @@ struct ContentView: View {
                     }
             }
 
-            PlaceholderModuleView(
-                title: "股票推荐",
-                icon: "sparkles",
-                stageLabel: "Batch B 接入",
-                description: "MimiCore 算法与统一自动行情底座已就绪。\n\nBatch B 将接入全市场两阶段扫描、板块热度排名、自动驾驶 A~G 状态机与历史信号追踪。"
-            )
-            .tabItem {
-                Label("股票推荐", systemImage: "sparkles")
-            }
+            StockScreenerView(vm: vm)
+                .tabItem {
+                    Label("股票推荐", systemImage: "sparkles")
+                }
 
             PlaceholderModuleView(
                 title: "我的持仓",
