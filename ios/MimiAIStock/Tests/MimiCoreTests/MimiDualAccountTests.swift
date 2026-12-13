@@ -100,15 +100,20 @@ final class MimiDualAccountTests: XCTestCase {
         let center = HoldingCenterService(db: db)
 
         // Buy in paper account on 2026-04-02
-        let pBuy = paper.buy(code: "000001", name: "平安银行", price: 10.0, qty: 200, tradeDate: "2026-04-02")
+        let pBuy = paper.submitBuy(
+            code: "000001", name: "平安银行", price: 10.0, prevClose: 9.9,
+            volume: 1_000_000, stopLoss: 9.4, takeProfit: 10.8, tradeDate: "2026-04-02"
+        )
         XCTAssertTrue(pBuy.ok)
         // Same-day paper sell blocked by T+1
-        let pSellSameDay = paper.sell(code: "000001", price: 10.5, tradeDate: "2026-04-02")
+        let pSellSameDay = paper.submitSell(
+            code: "000001", price: 10.5, prevClose: 10.0, volume: 1_000_000, tradeDate: "2026-04-02"
+        )
         XCTAssertFalse(pSellSameDay.ok)
 
         // Add large live holding: must NOT affect paper account overview
         _ = advisor.addHolding(code: "600519", name: "贵州茅台", buyPrice: 1500.0, qty: 100, buyDate: "2026-04-01")
-        let paperSummary = paper.summary(currentDate: "2026-04-02")
+        let paperSummary = paper.summary()
         XCTAssertEqual(paperSummary.initialCapital, 10000.0, accuracy: 0.01)
 
         // Unconfigured live capital must NOT fabricate totalAssets / availableCash
