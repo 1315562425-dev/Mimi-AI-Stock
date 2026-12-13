@@ -708,7 +708,7 @@ final class AppViewModel: ObservableObject {
         liveUnifiedHoldings = holdingCenter.rank(items: liveItems, by: holdingRankMode)
         unifiedHoldings = (selectedHoldingAccountTab == "paper") ? paperUnifiedHoldings : liveUnifiedHoldings
 
-        let capCfg = positionAdvisor?.getLiveCapitalConfig() ?? (nil, nil)
+        let capCfg: (initialCapital: Double?, availableCash: Double?) = positionAdvisor?.getLiveCapitalConfig() ?? (nil, nil)
         liveInitialCapital = capCfg.initialCapital
         liveAvailableCash = capCfg.availableCash
         let liveRealized = userActions.compactMap(\.realizedPnl).reduce(0.0, +)
