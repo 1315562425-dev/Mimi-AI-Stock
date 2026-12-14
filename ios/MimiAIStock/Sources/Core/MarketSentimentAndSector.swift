@@ -190,9 +190,9 @@ public enum MarketSentimentEngine {
         previousHeatMap: [String: Double] = [:]
     ) -> [SectorHeatItem] {
         sectors.map { s in
-            let amtYi = (s.amount / 1e8 * 100.0).rounded() / 100.0
+            let amtYi = ((s.netInflow ?? 0) / 1e8 * 100.0).rounded() / 100.0
             let prev = previousHeatMap[s.name]
-            let delta = prev.map { ((s.score - $0) * 10.0).rounded() / 10.0 } ?? 0.0
+            let delta = prev.map { ((s.strength - $0) * 10.0).rounded() / 10.0 } ?? 0.0
             let isReceding = s.pctChg <= -1.5 || delta <= -10.0
             return SectorHeatItem(
                 kind: kind,
@@ -200,13 +200,13 @@ public enum MarketSentimentEngine {
                 name: s.name,
                 pctChg: (s.pctChg * 100.0).rounded() / 100.0,
                 amountYi: amtYi,
-                upCount: 0,
-                downCount: 0,
+                upCount: s.upCount ?? 0,
+                downCount: s.downCount ?? 0,
                 limitUpCount: 0,
-                sustainedStrength: (s.score * 10.0).rounded() / 10.0,
+                sustainedStrength: (s.strength * 10.0).rounded() / 10.0,
                 heatDelta: delta,
                 leaderCode: "",
-                leaderName: s.leadingStock,
+                leaderName: s.leader,
                 isReceding: isReceding,
                 dataSource: source,
                 updatedAt: updatedAt
