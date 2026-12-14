@@ -880,6 +880,7 @@ final class AppViewModel: ObservableObject {
             paperAccountOverview = holdingCenter.buildOverview(
                 accountType: "paper",
                 paperSummary: syncedSummary,
+                todayPnlOverride: dash.todayPnl,
                 items: paperItems,
                 dataSource: pSrc, updatedAt: pUpd, dataStatus: pSt
             )
@@ -900,6 +901,7 @@ final class AppViewModel: ObservableObject {
             liveInitialCapital: liveInitialCapital,
             liveAvailableCash: liveAvailableCash,
             liveRealizedPnl: liveRealized,
+            todayPnlOverride: (liveLedgerOutcome?.records.isEmpty == false) ? liveLedgerOutcome?.dashboard.todayPnl : nil,
             items: liveItems,
             dataSource: lSrc, updatedAt: lUpd, dataStatus: lSt
         )
@@ -1334,14 +1336,43 @@ final class AppViewModel: ObservableObject {
         return map
     }
 
+    private func currentLedgerQuoteInputsMap() -> [String: LedgerQuoteInput] {
+        var map: [String: LedgerQuoteInput] = [:]
+        for (code, q) in latestHoldingQuotes {
+            let norm = MarketRules.normalizeCode(code)
+            map[norm] = LedgerQuoteInput(
+                price: q.quote.price,
+                prevClose: q.quote.prevClose,
+                pctChg: q.quote.pctChg,
+                isSuspended: q.quote.volume <= 0 && q.quote.price <= 0,
+                isStale: q.statusLabel.contains("延迟") || q.statusLabel.contains("过期"),
+                updatedAt: q.updatedAt
+            )
+        }
+        for (code, m) in stockV2Metrics where map[code] == nil {
+            map[code] = LedgerQuoteInput(
+                price: m.close,
+                prevClose: m.pctChg != 0 ? (m.close / (1.0 + m.pctChg / 100.0)) : m.close,
+                pctChg: m.pctChg,
+                isSuspended: m.isSuspended,
+                isStale: false,
+                updatedAt: todayString
+            )
+        }
+        for p in paperPositions where map[p.code] == nil && p.lastPrice > 0 {
+            map[p.code] = LedgerQuoteInput(price: p.lastPrice, prevClose: p.lastPrice, pctChg: 0.0, updatedAt: todayString)
+        }
+        return map
+    }
+
     func refreshTradeLedgers() {
         guard let tradeLedger else { return }
-        let q = currentLedgerQuotesMap()
-        paperLedgerOutcome = tradeLedger.replayAccount(accountType: .paper, quotes: q, asOfDate: todayString)
-        liveLedgerOutcome = tradeLedger.replayAccount(accountType: .live, quotes: q, asOfDate: todayString)
+        let qi = currentLedgerQuoteInputsMap()
+        paperLedgerOutcome = tradeLedger.replayAccount(accountType: .paper, quoteInputs: qi, asOfDate: todayString)
+        liveLedgerOutcome = tradeLedger.replayAccount(accountType: .live, quoteInputs: qi, asOfDate: todayString)
         paperReviews = tradeLedger.fetchReviews(accountType: .paper)
         liveReviews = tradeLedger.fetchReviews(accountType: .live)
-        paperSyncStatus = tradeLedger.checkSyncStatus(accountType: .paper, quotes: q, asOfDate: todayString)
+        paperSyncStatus = tradeLedger.checkSyncStatus(accountType: .paper, quotes: currentLedgerQuotesMap(), asOfDate: todayString)
         unifiedTrashItems = tradeLedger.fetchAllTrashItems()
         rebuildHoldingCenterState()
     }

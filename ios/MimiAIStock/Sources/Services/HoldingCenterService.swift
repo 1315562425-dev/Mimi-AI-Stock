@@ -160,6 +160,7 @@ public final class HoldingCenterService {
         liveInitialCapital: Double? = nil,
         liveAvailableCash: Double? = nil,
         liveRealizedPnl: Double = 0.0,
+        todayPnlOverride: Double? = nil,
         items: [UnifiedHoldingItem],
         dataSource: String,
         updatedAt: String,
@@ -167,7 +168,7 @@ public final class HoldingCenterService {
     ) -> HoldingAccountOverview {
         let mv = items.reduce(0.0) { $0 + $1.currentPrice * Double($1.qty) }
         let floatPnl = items.reduce(0.0) { $0 + $1.floatingPnl }
-        let todayPnl = items.reduce(0.0) { $0 + $1.todayPnl }
+        let todayPnl = todayPnlOverride ?? items.reduce(0.0) { $0 + $1.todayPnl }
         let winCnt = items.filter { $0.floatingPnl > 0 }.count
         let lossCnt = items.filter { $0.floatingPnl < 0 }.count
         let totalRisk = MarketRules.roundPrice(items.reduce(0.0) { $0 + $1.estimatedRiskAmount })

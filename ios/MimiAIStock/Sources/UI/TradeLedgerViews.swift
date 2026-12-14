@@ -1059,3 +1059,76 @@ struct AddTradeReviewSheet: View {
         }
     }
 }
+
+// MARK: - 8. 今日盈亏计算明细弹窗（可追溯每一笔持仓/卖出/费用）
+
+struct TodayPnlDetailSheet: View {
+    let accountType: TradeAccountType
+    let breakdown: TodayPnlBreakdown?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let b = breakdown {
+                    Section("\(accountType.displayName) · 今日盈亏总览") {
+                        LabeledContent("数据状态") {
+                            Text(b.statusNote)
+                                .font(.caption.bold())
+                                .foregroundColor(b.isDataValid ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                        }
+                        LabeledContent("今日盈亏金额") {
+                            Text(b.isDataValid ? String(format: "%+.2f 元", b.todayPnlAmount) : "数据不足")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundColor(b.isDataValid ? MimiTheme.pnlColor(b.todayPnlAmount) : MimiTheme.warnAmber)
+                        }
+                        LabeledContent("今日盈亏比例", value: b.isDataValid ? String(format: "%+.2f%%", b.todayPnlPct) : "--")
+                        LabeledContent("今日已实现盈亏", value: String(format: "%+.2f 元", b.todayRealizedPnl))
+                        LabeledContent("今日持仓浮动盈亏", value: String(format: "%+.2f 元", b.todayHoldingFloatingPnl))
+                        LabeledContent("今日交易费用", value: String(format: "-¥%.2f", b.todayFees))
+                        LabeledContent("参考价更新时间", value: b.referenceUpdateTime)
+                    }
+
+                    Section("逐股计算明细（公式：终持市值 - 昨持参考市值 + 今卖 - 今买 - 费用）") {
+                        if b.perStockDetails.isEmpty {
+                            Text("今日无持仓与成交记录").font(.caption).foregroundColor(MimiTheme.textMuted)
+                        } else {
+                            ForEach(b.perStockDetails) { d in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("\(d.name) (\(d.code))").font(.subheadline.bold())
+                                        Spacer()
+                                        Text(d.isDataValid ? String(format: "%+.2f", d.todayTotalPnl) : "暂不可计算")
+                                            .font(.subheadline.bold().monospacedDigit())
+                                            .foregroundColor(d.isDataValid ? MimiTheme.pnlColor(d.todayTotalPnl) : MimiTheme.warnAmber)
+                                    }
+                                    Text(d.formulaNote)
+                                        .font(.caption2)
+                                        .foregroundColor(MimiTheme.textMuted)
+                                    if d.isDataValid {
+                                        Text(String(format: "实现 %+.2f · 持仓浮盈 %+.2f · 费用 %.2f",
+                                                    d.todayRealizedPnl, d.todayHoldingPnl, d.todayFees))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(MimiTheme.accentBlue)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                } else {
+                    Text("暂不可计算今日盈亏（缺少行情或账本数据）")
+                        .font(.caption)
+                        .foregroundColor(MimiTheme.warnAmber)
+                }
+            }
+            .navigationTitle("今日盈亏明细")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}

@@ -10,6 +10,7 @@ struct MyHoldingsView: View {
     @State private var showDeletedSection = false
     @State private var showLedgerBuy = false
     @State private var showLedgerSell = false
+    @State private var showTodayPnlDetail = false
     @State private var pendingDeleteHolding: UnifiedHoldingItem? = nil
 
     @State private var codeInput = ""
@@ -116,6 +117,11 @@ struct MyHoldingsView: View {
             }
             .sheet(isPresented: $showLedgerSell) {
                 LedgerSellSheet(vm: vm, accountType: isLiveTab ? .live : .paper)
+            }
+            .sheet(isPresented: $showTodayPnlDetail) {
+                let acct: TradeAccountType = isLiveTab ? .live : .paper
+                let bd = isLiveTab ? vm.liveLedgerOutcome?.dashboard.todayPnlDetail : vm.paperLedgerOutcome?.dashboard.todayPnlDetail
+                TodayPnlDetailSheet(accountType: acct, breakdown: bd)
             }
             .alert("确认删除实盘持仓？", isPresented: Binding(
                 get: { pendingDeleteHolding != nil },
@@ -245,10 +251,18 @@ struct MyHoldingsView: View {
                         .foregroundColor(ov.hasCapitalConfigured ? .white : MimiTheme.textMuted)
                 }
                 Spacer()
-                VStack(alignment: .center, spacing: 2) {
-                    Text("今日盈亏").font(.caption2).foregroundColor(MimiTheme.textMuted)
-                    Text(String(format: "%+.2f", ov.todayPnl)).font(.subheadline.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(ov.todayPnl))
+                Button {
+                    showTodayPnlDetail = true
+                } label: {
+                    VStack(alignment: .center, spacing: 2) {
+                        HStack(spacing: 2) {
+                            Text("今日盈亏").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                            Image(systemName: "info.circle").font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                        }
+                        Text(String(format: "%+.2f", ov.todayPnl)).font(.subheadline.bold().monospacedDigit()).foregroundColor(MimiTheme.pnlColor(ov.todayPnl))
+                    }
                 }
+                .buttonStyle(.plain)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("总收益率").font(.caption2).foregroundColor(MimiTheme.textMuted)

@@ -127,7 +127,7 @@ private struct HomeView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("咪咪 AI 选股")
                                 .font(.title3.bold())
-                                .foregroundColor(.white)
+                                .foregroundColor(MimiTheme.textPrimary)
                             Text("更新：\(auto.lastUpdatedAt) · \(auto.marketStatusLabel)")
                                 .font(.caption)
                                 .foregroundColor(auto.isOffline ? MimiTheme.warnAmber : MimiTheme.textMuted)
@@ -360,25 +360,37 @@ private struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 4. 模拟账户与持仓盈亏卡片（点击进入模拟交易）
+                    // 4. 模拟与实盘账户资产及今日盈亏卡片（使用唯一账本数据源）
                     Button {
                         selectedTab = 3
                     } label: {
                         HStack(spacing: 12) {
+                            let pDash = vm.paperLedgerOutcome?.dashboard
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("模拟账户资产")
                                     .font(.caption)
                                     .foregroundColor(MimiTheme.textMuted)
-                                Text(String(format: "¥%.2f", vm.paperSummary?.total ?? 10000.0))
+                                Text(String(format: "¥%.2f", pDash?.totalAssets ?? 10000.0))
                                     .font(.title3.bold().monospacedDigit())
-                                    .foregroundColor(.white)
+                                    .foregroundColor(MimiTheme.textPrimary)
+                            }
+                            Spacer()
+                            VStack(alignment: .center, spacing: 4) {
+                                Text("模拟今日盈亏")
+                                    .font(.caption)
+                                    .foregroundColor(MimiTheme.textMuted)
+                                let tp = pDash?.todayPnl ?? 0.0
+                                let valid = pDash?.todayPnlDetail?.isDataValid ?? true
+                                Text(valid ? String(format: "%+.2f", tp) : "数据不足")
+                                    .font(.subheadline.bold().monospacedDigit())
+                                    .foregroundColor(valid ? MimiTheme.pnlColor(tp) : MimiTheme.warnAmber)
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 4) {
-                                Text("当前持仓盈亏")
+                                Text("累计收益率")
                                     .font(.caption)
                                     .foregroundColor(MimiTheme.textMuted)
-                                let ret = vm.paperSummary?.cumReturnPct ?? 0.0
+                                let ret = pDash?.totalReturnPct ?? 0.0
                                 Text(String(format: "%+.2f%%", ret))
                                     .font(.title3.bold().monospacedDigit())
                                     .foregroundColor(MimiTheme.pnlColor(ret))
@@ -453,7 +465,8 @@ extension View {
         self
             .padding(14)
             .background(MimiTheme.bgCard)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(MimiTheme.border, lineWidth: 1))
-            .cornerRadius(12)
+            .cornerRadius(14)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(MimiTheme.border, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
     }
 }

@@ -8,6 +8,7 @@ struct PaperTradingView: View {
     @State private var showSellSheet = false
     @State private var showCapitalSheet = false
     @State private var showCopyLiveSheet = false
+    @State private var showTodayPnlDetail = false
     @State private var showResetAlert = false
     @State private var initCapInput = ""
 
@@ -86,6 +87,9 @@ struct PaperTradingView: View {
             .sheet(isPresented: $showCopyLiveSheet) {
                 CopyLiveToPaperSheet(vm: vm)
             }
+            .sheet(isPresented: $showTodayPnlDetail) {
+                TodayPnlDetailSheet(accountType: .paper, breakdown: dash?.todayPnlDetail)
+            }
             .sheet(isPresented: $showBuySheet) {
                 LedgerBuySheet(vm: vm, accountType: .paper)
             }
@@ -160,12 +164,21 @@ struct PaperTradingView: View {
                             .foregroundColor(.white)
                     }
                     Spacer()
-                    VStack(alignment: .center, spacing: 2) {
-                        Text("今日盈亏").font(.caption2).foregroundColor(MimiTheme.textMuted)
-                        Text(String(format: "%+.2f", d.todayPnl))
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundColor(MimiTheme.pnlColor(d.todayPnl))
+                    Button {
+                        showTodayPnlDetail = true
+                    } label: {
+                        VStack(alignment: .center, spacing: 2) {
+                            HStack(spacing: 2) {
+                                Text("今日盈亏").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                                Image(systemName: "info.circle").font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                            }
+                            let valid = d.todayPnlDetail?.isDataValid ?? true
+                            Text(valid ? String(format: "%+.2f", d.todayPnl) : "数据不足")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundColor(valid ? MimiTheme.pnlColor(d.todayPnl) : MimiTheme.warnAmber)
+                        }
                     }
+                    .buttonStyle(.plain)
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("累计收益").font(.caption2).foregroundColor(MimiTheme.textMuted)

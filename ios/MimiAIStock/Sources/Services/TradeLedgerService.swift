@@ -161,6 +161,64 @@ public struct PerStockPnlStat: Identifiable, Equatable {
     public let winCount: Int
 }
 
+public struct LedgerQuoteInput: Equatable {
+    public let price: Double
+    public let prevClose: Double
+    public let exDividendPrevClose: Double?
+    public let pctChg: Double
+    public let isSuspended: Bool
+    public let isStale: Bool
+    public let updatedAt: String
+
+    public init(
+        price: Double,
+        prevClose: Double = 0.0,
+        exDividendPrevClose: Double? = nil,
+        pctChg: Double = 0.0,
+        isSuspended: Bool = false,
+        isStale: Bool = false,
+        updatedAt: String = ""
+    ) {
+        self.price = price
+        self.prevClose = prevClose
+        self.exDividendPrevClose = exDividendPrevClose
+        self.pctChg = pctChg
+        self.isSuspended = isSuspended
+        self.isStale = isStale
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct StockTodayPnlDetail: Identifiable, Equatable {
+    public var id: String { code }
+    public let code: String
+    public let name: String
+    public let carriedQty: Int
+    public let todayBuyQty: Int
+    public let todaySellQty: Int
+    public let endingQty: Int
+    public let refPrice: Double
+    public let currentPrice: Double
+    public let todayRealizedPnl: Double
+    public let todayHoldingPnl: Double
+    public let todayFees: Double
+    public let todayTotalPnl: Double
+    public let formulaNote: String
+    public let isDataValid: Bool
+}
+
+public struct TodayPnlBreakdown: Equatable {
+    public let todayPnlAmount: Double
+    public let todayPnlPct: Double
+    public let todayRealizedPnl: Double
+    public let todayHoldingFloatingPnl: Double
+    public let todayFees: Double
+    public let referenceUpdateTime: String
+    public let isDataValid: Bool
+    public let statusNote: String
+    public let perStockDetails: [StockTodayPnlDetail]
+}
+
 public struct LedgerAccountDashboard: Equatable {
     public let accountType: TradeAccountType
     public let initialCapital: Double
@@ -169,6 +227,7 @@ public struct LedgerAccountDashboard: Equatable {
     public let marketValue: Double
     public let cumulativePnl: Double
     public let todayPnl: Double
+    public let todayPnlDetail: TodayPnlBreakdown?
     public let totalReturnPct: Double
     public let realizedPnl: Double
     public let unrealizedPnl: Double
@@ -637,7 +696,7 @@ public final class TradeLedgerService {
         let initCap = getInitialCapital(for: accountType)
         let emptyDash = LedgerAccountDashboard(
             accountType: accountType, initialCapital: initCap, totalAssets: initCap,
-            availableCash: initCap, marketValue: 0, cumulativePnl: 0, todayPnl: 0,
+            availableCash: initCap, marketValue: 0, cumulativePnl: 0, todayPnl: 0, todayPnlDetail: nil,
             totalReturnPct: 0, realizedPnl: 0, unrealizedPnl: 0, maxDrawdownPct: 0,
             winRatePct: 0, profitFactor: 0, tradeCount: active.count,
             buyCount: active.filter { $0.side == .buy }.count,
@@ -666,6 +725,228 @@ public final class TradeLedgerService {
         var takeProfit: Double = 0
         var buyReason: String = ""
         var lastPrice: Double = 0
+    }
+
+    /// 统一高精度账户今日盈亏计算（排除当日存/取资金干扰，正确处理昨日持仓、当日买入、部分/全部卖出、分红除权、停牌、缺失前收与过期行情）
+    public func computeTodayPnlBreakdown(
+        accountType: TradeAccountType,
+        quoteInputs: [String: LedgerQuoteInput],
+        asOfDate: String
+    ) -> TodayPnlBreakdown {
+        let openings = fetchOpeningPositions(accountType: accountType, includeDeleted: false)
+        let records = fetchRecords(accountType: accountType, includeDeleted: false)
+        return Self.computeTodayPnlBreakdownFromData(
+            openings: openings,
+            records: records,
+            quoteInputs: quoteInputs,
+            asOfDate: asOfDate
+        )
+    }
+
+    public static func computeTodayPnlBreakdownFromData(
+        openings: [OpeningPositionRecord],
+        records: [TradeLedgerRecord],
+        quoteInputs: [String: LedgerQuoteInput],
+        asOfDate: String
+    ) -> TodayPnlBreakdown {
+        var carriedMap: [String: (name: String, qty: Int)] = [:]
+        for op in openings where op.entryDate < asOfDate {
+            let c = MarketRules.normalizeCode(op.code)
+            var cur = carriedMap[c] ?? (op.name, 0)
+            cur.qty += op.qty
+            carriedMap[c] = cur
+        }
+        let sorted = records.sorted {
+            if $0.tradeDate != $1.tradeDate { return $0.tradeDate < $1.tradeDate }
+            if $0.tradeTime != $1.tradeTime { return $0.tradeTime < $1.tradeTime }
+            return $0.id < $1.id
+        }
+        for r in sorted where r.tradeDate < asOfDate {
+            let c = MarketRules.normalizeCode(r.code)
+            var cur = carriedMap[c] ?? (r.name, 0)
+            if r.side == .buy { cur.qty += r.qty } else { cur.qty = max(0, cur.qty - r.qty) }
+            carriedMap[c] = cur
+        }
+
+        // 统计今日成交
+        var todayBuys: [String: (name: String, qty: Int, amt: Decimal, fees: Decimal)] = [:]
+        var todaySells: [String: (name: String, qty: Int, amt: Decimal, fees: Decimal)] = [:]
+        for r in sorted where r.tradeDate == asOfDate {
+            let c = MarketRules.normalizeCode(r.code)
+            if r.side == .buy {
+                var b = todayBuys[c] ?? (r.name, 0, Decimal(0), Decimal(0))
+                b.qty += r.qty
+                b.amt += round2(d(r.price) * Decimal(r.qty))
+                b.fees += round2(d(r.totalFees))
+                todayBuys[c] = b
+            } else {
+                var s = todaySells[c] ?? (r.name, 0, Decimal(0), Decimal(0))
+                s.qty += r.qty
+                s.amt += round2(d(r.price) * Decimal(r.qty))
+                s.fees += round2(d(r.totalFees))
+                todaySells[c] = s
+            }
+        }
+
+        let allCodes = Set(carriedMap.keys.filter { (carriedMap[$0]?.qty ?? 0) > 0 })
+            .union(todayBuys.keys)
+            .union(todaySells.keys)
+            .sorted()
+
+        var totRealized = Decimal(0)
+        var totHoldingFloat = Decimal(0)
+        var totFees = Decimal(0)
+        var totDenom = Decimal(0)
+        var allValid = true
+        var invalidNotes: [String] = []
+        var latestUpd = ""
+        var details: [StockTodayPnlDetail] = []
+
+        for code in allCodes {
+            let carriedQty = carriedMap[code]?.qty ?? 0
+            let bInfo = todayBuys[code]
+            let sInfo = todaySells[code]
+            let bQty = bInfo?.qty ?? 0
+            let sQty = sInfo?.qty ?? 0
+            let bAmt = bInfo?.amt ?? Decimal(0)
+            let sAmt = sInfo?.amt ?? Decimal(0)
+            let fees = (bInfo?.fees ?? Decimal(0)) + (sInfo?.fees ?? Decimal(0))
+            let endingQty = max(0, carriedQty + bQty - sQty)
+            let name = carriedMap[code]?.name ?? bInfo?.name ?? sInfo?.name ?? code
+
+            let q = quoteInputs[code]
+            if let u = q?.updatedAt, !u.isEmpty, u > latestUpd { latestUpd = u }
+
+            let curPrice = q?.price ?? 0.0
+            let explicitRef = q?.exDividendPrevClose ?? q?.prevClose ?? 0.0
+            let refPrice: Double
+            if explicitRef > 0 {
+                refPrice = explicitRef
+            } else if let q, q.price > 0, q.pctChg != 0 {
+                refPrice = q.price / (1.0 + q.pctChg / 100.0)
+            } else {
+                refPrice = 0.0
+            }
+
+            var stockValid = true
+            var noteParts: [String] = []
+            if q?.isStale == true {
+                stockValid = false
+                noteParts.append("行情已过期")
+            }
+            if q?.isSuspended == true {
+                stockValid = false
+                noteParts.append("停牌")
+            }
+            if carriedQty > 0 && refPrice <= 0 {
+                stockValid = false
+                noteParts.append("缺少前收盘价")
+            }
+            if endingQty > 0 && curPrice <= 0 {
+                stockValid = false
+                noteParts.append("缺少最新价")
+            }
+
+            if !stockValid {
+                allValid = false
+                invalidNotes.append("\(code)(\(noteParts.joined(separator: "/")))")
+                details.append(StockTodayPnlDetail(
+                    code: code, name: name, carriedQty: carriedQty,
+                    todayBuyQty: bQty, todaySellQty: sQty, endingQty: endingQty,
+                    refPrice: refPrice, currentPrice: curPrice,
+                    todayRealizedPnl: 0, todayHoldingPnl: 0, todayFees: dbl(fees), todayTotalPnl: 0,
+                    formulaNote: "数据不足/暂不可计算：\(noteParts.joined(separator: "、"))",
+                    isDataValid: false
+                ))
+                continue
+            }
+
+            // 准确拆分：
+            // 1) 今日卖出部分的实现价格盈亏（先卖出昨仓按 refPrice，超出昨仓的日内部分按今日买入均价）
+            let soldFromCarried = min(carriedQty, sQty)
+            let remainingCarried = carriedQty - soldFromCarried
+            let realizedOnCarried = round2(sAmt - (Decimal(soldFromCarried) * d(refPrice)))
+            // 简化精确总公式：总今日盈亏 = endingQty*curPrice - carriedQty*refPrice + sAmt - bAmt - fees
+            let endVal = round2(Decimal(endingQty) * d(curPrice))
+            let startVal = round2(Decimal(carriedQty) * d(refPrice))
+            let totalStockPnl = round2(endVal - startVal + sAmt - bAmt - fees)
+
+            // 拆分展示：持仓今日浮动盈亏 = remainingCarried*(curPrice - refPrice) + max(0, endingQty - remainingCarried)*(curPrice - todayBuyAvg)
+            let carriedFloat = round2(Decimal(remainingCarried) * (d(curPrice) - d(refPrice)))
+            let todayBoughtHeldQty = max(0, endingQty - remainingCarried)
+            let todayBuyAvg = bQty > 0 ? (bAmt / Decimal(bQty)) : Decimal(0)
+            let todayBoughtFloat = round2(Decimal(todayBoughtHeldQty) * (d(curPrice) - todayBuyAvg))
+            let holdingFloat = round2(carriedFloat + todayBoughtFloat)
+            let realizedPart = round2(totalStockPnl - holdingFloat + fees)
+            let _ = realizedOnCarried
+
+            totRealized += realizedPart
+            totHoldingFloat += holdingFloat
+            totFees += fees
+            totDenom += (startVal + bAmt)
+
+            let fNote = String(format: "昨持%d股(参考%.2f)+今买%d-今卖%d=终持%d股(现价%.2f) · 含费¥%.2f",
+                               carriedQty, refPrice, bQty, sQty, endingQty, curPrice, dbl(fees))
+            details.append(StockTodayPnlDetail(
+                code: code, name: name, carriedQty: carriedQty,
+                todayBuyQty: bQty, todaySellQty: sQty, endingQty: endingQty,
+                refPrice: refPrice, currentPrice: curPrice,
+                todayRealizedPnl: dbl(realizedPart),
+                todayHoldingPnl: dbl(holdingFloat),
+                todayFees: dbl(fees),
+                todayTotalPnl: dbl(totalStockPnl),
+                formulaNote: fNote,
+                isDataValid: true
+            ))
+        }
+
+        let totPnl = round2(totRealized + totHoldingFloat - totFees)
+        let totPct = totDenom > 0 ? dbl(round2((totPnl / totDenom) * Decimal(100))) : 0.0
+        let status = allCodes.isEmpty
+            ? "今日无持仓与成交"
+            : (allValid ? "数据有效" : "数据不足：\(invalidNotes.joined(separator: "、"))")
+
+        return TodayPnlBreakdown(
+            todayPnlAmount: dbl(totPnl),
+            todayPnlPct: totPct,
+            todayRealizedPnl: dbl(totRealized),
+            todayHoldingFloatingPnl: dbl(totHoldingFloat),
+            todayFees: dbl(totFees),
+            referenceUpdateTime: latestUpd.isEmpty ? MimiDatabase.nowString() : latestUpd,
+            isDataValid: allValid,
+            statusNote: status,
+            perStockDetails: details
+        )
+    }
+
+    public func replayAccount(
+        accountType: TradeAccountType,
+        quoteInputs: [String: LedgerQuoteInput],
+        asOfDate: String? = nil
+    ) -> AccountReplayOutcome {
+        let simple: [String: (price: Double, pctChg: Double)] = quoteInputs.mapValues { ($0.price, $0.pctChg) }
+        let base = replayAccount(accountType: accountType, quotes: simple, asOfDate: asOfDate)
+        let evalDate = asOfDate ?? todayString()
+        let breakdown = computeTodayPnlBreakdown(accountType: accountType, quoteInputs: quoteInputs, asOfDate: evalDate)
+        let d0 = base.dashboard
+        let updatedDash = LedgerAccountDashboard(
+            accountType: d0.accountType, initialCapital: d0.initialCapital,
+            totalAssets: d0.totalAssets, availableCash: d0.availableCash,
+            marketValue: d0.marketValue, cumulativePnl: d0.cumulativePnl,
+            todayPnl: breakdown.todayPnlAmount, todayPnlDetail: breakdown,
+            totalReturnPct: d0.totalReturnPct, realizedPnl: d0.realizedPnl,
+            unrealizedPnl: d0.unrealizedPnl, maxDrawdownPct: d0.maxDrawdownPct,
+            winRatePct: d0.winRatePct, profitFactor: d0.profitFactor,
+            tradeCount: d0.tradeCount, buyCount: d0.buyCount, sellCount: d0.sellCount,
+            maxWinStreak: d0.maxWinStreak, maxLossStreak: d0.maxLossStreak,
+            currentStreak: d0.currentStreak, cashUtilizationPct: d0.cashUtilizationPct,
+            positionRatioPct: d0.positionRatioPct
+        )
+        return AccountReplayOutcome(
+            dashboard: updatedDash, positions: base.positions,
+            records: base.records, deletedRecords: base.deletedRecords,
+            statistics: base.statistics
+        )
     }
 
     private func simulateReplay(
@@ -932,6 +1213,13 @@ public final class TradeLedgerService {
         let buyCnt = computedRecords.filter { $0.side == .buy }.count
         let sellCnt = computedRecords.filter { $0.side == .sell }.count
 
+        let simpleInputs = Dictionary(uniqueKeysWithValues: quotes.map { k, v in
+            (k, LedgerQuoteInput(price: v.price, pctChg: v.pctChg))
+        })
+        let breakdown = Self.computeTodayPnlBreakdownFromData(
+            openings: openings, records: sorted, quoteInputs: simpleInputs, asOfDate: asOfDate
+        )
+
         let dashboard = LedgerAccountDashboard(
             accountType: accountType,
             initialCapital: dbl(initCapDec),
@@ -939,7 +1227,8 @@ public final class TradeLedgerService {
             availableCash: dbl(cashDec),
             marketValue: dbl(totalMVDec),
             cumulativePnl: dbl(cumPnlDec),
-            todayPnl: dbl(todayPnlDec),
+            todayPnl: breakdown.todayPnlAmount,
+            todayPnlDetail: breakdown,
             totalReturnPct: totalRetPct,
             realizedPnl: dbl(realizedTotalDec),
             unrealizedPnl: dbl(unrealizedDec),
