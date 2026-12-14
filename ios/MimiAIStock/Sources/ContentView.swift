@@ -51,8 +51,8 @@ enum MimiRootTab: Int, CaseIterable, Identifiable {
     case home = 0
     case watchlist = 1
     case screener = 2
-    case singleStock = 3
-    case holdings = 4
+    case holdings = 3
+    case paper = 4
     case mine = 5
 
     var id: Int { rawValue }
@@ -60,10 +60,10 @@ enum MimiRootTab: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: return "首页"
-        case .watchlist: return "自选股"
+        case .watchlist: return "自选"
         case .screener: return "智能选股"
-        case .singleStock: return "个股研究"
         case .holdings: return "我的持仓"
+        case .paper: return "模拟交易"
         case .mine: return "我的"
         }
     }
@@ -73,8 +73,8 @@ enum MimiRootTab: Int, CaseIterable, Identifiable {
         case .home: return "house.fill"
         case .watchlist: return "star.fill"
         case .screener: return "sparkles"
-        case .singleStock: return "magnifyingglass.circle.fill"
         case .holdings: return "briefcase.fill"
+        case .paper: return "arrow.left.arrow.right"
         case .mine: return "person.crop.circle"
         }
     }
@@ -116,15 +116,13 @@ struct ContentView: View {
                 .opacity(selectedTab == MimiRootTab.screener.rawValue ? 1 : 0)
                 .allowsHitTesting(selectedTab == MimiRootTab.screener.rawValue)
 
-            NavigationStack {
-                SingleStockAnalysisView(vm: vm)
-            }
-            .opacity(selectedTab == MimiRootTab.singleStock.rawValue ? 1 : 0)
-            .allowsHitTesting(selectedTab == MimiRootTab.singleStock.rawValue)
-
             MyHoldingsView(vm: vm)
                 .opacity(selectedTab == MimiRootTab.holdings.rawValue ? 1 : 0)
                 .allowsHitTesting(selectedTab == MimiRootTab.holdings.rawValue)
+
+            PaperTradingView(vm: vm)
+                .opacity(selectedTab == MimiRootTab.paper.rawValue ? 1 : 0)
+                .allowsHitTesting(selectedTab == MimiRootTab.paper.rawValue)
 
             MineView(vm: vm, stage0Store: stage0Store)
                 .opacity(selectedTab == MimiRootTab.mine.rawValue ? 1 : 0)
@@ -461,9 +459,9 @@ private struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 4. 模拟与实盘账户资产及今日盈亏卡片（点击进入模拟交易）
-                    NavigationLink {
-                        PaperTradingView(vm: vm)
+                    // 4. 模拟与实盘账户资产及今日盈亏卡片（点击切换至模拟交易Tab）
+                    Button {
+                        selectedTab = MimiRootTab.paper.rawValue
                     } label: {
                         HStack(spacing: 12) {
                             let pDash = vm.paperLedgerOutcome?.dashboard

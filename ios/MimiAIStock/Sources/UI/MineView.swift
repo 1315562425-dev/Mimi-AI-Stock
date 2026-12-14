@@ -19,20 +19,9 @@ struct MineView: View {
                         } label: {
                             controlCard(
                                 title: "自选股中心",
-                                subtitle: "\(vm.watchlistCenterItems.count) 只 · 5大分类",
+                                subtitle: "\(vm.watchlistCenterItems.count) 只 · 6大分类",
                                 icon: "star.fill",
                                 tint: MimiTheme.warnAmber
-                            )
-                        }
-
-                        NavigationLink {
-                            PaperTradingView(vm: vm)
-                        } label: {
-                            controlCard(
-                                title: "模拟交易账户",
-                                subtitle: "同花顺口径模拟盘",
-                                icon: "arrow.left.arrow.right",
-                                tint: MimiTheme.okGreen
                             )
                         }
 

@@ -12,14 +12,14 @@ struct StockScreenerView: View {
                     // 个股智能分析入口卡
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("个股智能分析")
+                            Text("个股研究 · 智能分析")
                                 .font(.subheadline.bold())
                                 .foregroundColor(.white)
                             Spacer()
                             NavigationLink {
                                 SingleStockAnalysisView(vm: vm)
                             } label: {
-                                Text("自选(\(vm.userWatchlist.count)) / 历史(\(vm.stockAnalysisHistory.count)) >")
+                                Text("进入个股研究（自选\(vm.watchlistCenterItems.count) / 历史\(vm.stockAnalysisHistory.count)）>")
                                     .font(.caption2.bold())
                                     .foregroundColor(MimiTheme.accentBlue)
                             }
