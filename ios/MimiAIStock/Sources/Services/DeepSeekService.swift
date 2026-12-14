@@ -453,6 +453,151 @@ public final class DeepSeekService {
         }
     }
 
+    // MARK: 个股智能深度分析（用户主动触发，严禁编造新闻与修改量化参数）
+    public struct SingleStockAIReport: Codable, Equatable {
+        public let coreLogic: String
+        public let patternExplanation: String
+        public let sectorMarketEnv: String
+        public let catalysts: String
+        public let mainRisks: String
+        public let shortTermSuitability: String
+        public let finalOpinion: String
+        public let newsNotice: String
+        public let modelName: String
+        public let analyzedAt: String
+        public let origin: DeepSeekOrigin
+        public let errorMessage: String
+    }
+
+    public func analyzeSingleStock(
+        code: String,
+        name: String,
+        tradeDate: String,
+        price: Double,
+        pctChg: Double,
+        quantScore: Double,
+        subScores: SubScores,
+        entryLow: Double,
+        entryHigh: Double,
+        stopLoss: Double,
+        takeProfit1: Double,
+        conclusion: String,
+        marketAdvice: String,
+        reasons: [String],
+        riskHints: [String],
+        forceRefresh: Bool = false
+    ) async -> SingleStockAIReport {
+        let cacheKey = "\(Self.cacheKVPrefix)single_\(code)_\(tradeDate)"
+        if !forceRefresh,
+           let json = try? db.getKV(cacheKey),
+           let data = json.data(using: .utf8),
+           let cached = try? JSONDecoder().decode(SingleStockAIReport.self, from: data) {
+            return SingleStockAIReport(
+                coreLogic: cached.coreLogic,
+                patternExplanation: cached.patternExplanation,
+                sectorMarketEnv: cached.sectorMarketEnv,
+                catalysts: cached.catalysts,
+                mainRisks: cached.mainRisks,
+                shortTermSuitability: cached.shortTermSuitability,
+                finalOpinion: cached.finalOpinion,
+                newsNotice: cached.newsNotice,
+                modelName: cached.modelName,
+                analyzedAt: cached.analyzedAt,
+                origin: .cached,
+                errorMessage: ""
+            )
+        }
+
+        let fallbackReport: (String) -> SingleStockAIReport = { err in
+            let rStr = reasons.isEmpty ? "暂无明显量化加分" : reasons.joined(separator: "、")
+            let riskStr = riskHints.isEmpty ? "注意短线波动与止损纪律" : riskHints.joined(separator: "、")
+            return SingleStockAIReport(
+                coreLogic: "量化评分 \(String(format: "%.1f", quantScore)) 分（趋势 \(Int(subScores.trend))/量价 \(Int(subScores.volAmt))/板块 \(Int(subScores.sector))/资金 \(Int(subScores.fundFlow))/形态 \(Int(subScores.pattern))），主要依据：\(rStr)。",
+                patternExplanation: "现价 \(String(format: "%.2f", price)) 元，计划理想买入区间 \(String(format: "%.2f", entryLow))~\(String(format: "%.2f", entryHigh)) 元。",
+                sectorMarketEnv: "大盘环境：\(marketAdvice)（未接入外部板块新闻，仅基于量化评分判断）。",
+                catalysts: "未获取到可靠新闻/公告数据，仅依据量价与趋势结构。",
+                mainRisks: riskStr,
+                shortTermSuitability: quantScore >= 80 ? "符合 1~5 个交易日短线精选门槛，按计划执行风控。" : "未达到 80 分正式精选门槛，短线确定性一般，建议谨慎或等待。",
+                finalOpinion: "本地规则引擎建议：\(conclusion)（DeepSeek 降级：\(err)）。",
+                newsNotice: "未获取到可靠新闻/公告信息，未将未经核验新闻纳入分析。",
+                modelName: "本地规则引擎",
+                analyzedAt: MimiDatabase.nowString(),
+                origin: .localRuleFallback,
+                errorMessage: err
+            )
+        }
+
+        let cfg = loadConfig()
+        guard let apiKey = loadAPIKey() else {
+            return fallbackReport(DeepSeekError.missingAPIKey.localizedDescription)
+        }
+        do {
+            try tryReserveCallSlot(cfg: cfg)
+        } catch {
+            return fallbackReport(error.localizedDescription)
+        }
+        defer { releaseCallSlot() }
+
+        let sysPrompt = """
+        你是 A 股短线量化交易复核顾问。必须严格基于用户提供的真实行情、量化评分与交易计划进行分析：
+        1. 严禁编造公告、新闻、财报或主力资金流向；当前未提供新闻数据时，catalysts 与 news_notice 必须明确说明未获取到可靠新闻信息。
+        2. 不得修改量化评分、买入区间、止损价和止盈价。
+        请严格输出 JSON：
+        {
+          "core_logic": "核心逻辑(50字内)",
+          "pattern_explanation": "技术形态解释(50字内)",
+          "sector_market_env": "板块与市场环境(40字内)",
+          "catalysts": "主要催化(无新闻时写明未获取到可靠新闻)",
+          "main_risks": "主要下跌风险(50字内)",
+          "short_term_suitability": "是否适合1~5天短线(40字内)",
+          "final_opinion": "最终操作意见(40字内)"
+        }
+        """
+
+        let userPrompt = """
+        股票：\(code) \(name) | 交易日：\(tradeDate)
+        现价：\(String(format: "%.2f", price)) 元（\(String(format: "%+.2f%%", pctChg))） | 大盘环境：\(marketAdvice)
+        量化评分：\(String(format: "%.1f", quantScore)) 分（趋势 \(subScores.trend) / 量价 \(subScores.volAmt) / 板块 \(subScores.sector) / 资金 \(subScores.fundFlow) / 形态 \(subScores.pattern) / 风险扣分 \(subScores.riskDeduct)）
+        理想区间：\(String(format: "%.2f", entryLow))~\(String(format: "%.2f", entryHigh)) | 止损：\(String(format: "%.2f", stopLoss)) | 止盈1：\(String(format: "%.2f", takeProfit1))
+        量化依据：\(reasons.joined(separator: "、"))
+        风险提示：\(riskHints.joined(separator: "、"))
+        本地量化结论：\(conclusion)
+        外部新闻数据：无
+        """
+
+        do {
+            let (content, tok) = try await callChatCompletions(
+                apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt
+            )
+            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
+            let cleaned = Self.stripCodeFences(content)
+            guard let data = cleaned.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return fallbackReport("DeepSeek 返回非有效 JSON")
+            }
+            let report = SingleStockAIReport(
+                coreLogic: (obj["core_logic"] as? String) ?? "",
+                patternExplanation: (obj["pattern_explanation"] as? String) ?? "",
+                sectorMarketEnv: (obj["sector_market_env"] as? String) ?? "",
+                catalysts: (obj["catalysts"] as? String) ?? "未获取到可靠新闻信息",
+                mainRisks: (obj["main_risks"] as? String) ?? "",
+                shortTermSuitability: (obj["short_term_suitability"] as? String) ?? "",
+                finalOpinion: (obj["final_opinion"] as? String) ?? "",
+                newsNotice: "未获取到可靠新闻/公告信息，以上分析仅基于实时行情与量化模型。",
+                modelName: cfg.model,
+                analyzedAt: MimiDatabase.nowString(),
+                origin: .deepseekLive,
+                errorMessage: ""
+            )
+            if let encoded = try? JSONEncoder().encode(report), let str = String(data: encoded, encoding: .utf8) {
+                try? db.setKV(cacheKey, value: str)
+            }
+            return report
+        } catch {
+            return fallbackReport(error.localizedDescription)
+        }
+    }
+
     // MARK: 持仓诊断（必须由用户主动触发，且调用前展示将发送的脱敏摘要）
     public static func buildHoldingPromptPreview(holding: UserHoldingRecord, currentPrice: Double, diag: HoldingDiagnosis) -> String {
         """

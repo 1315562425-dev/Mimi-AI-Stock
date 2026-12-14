@@ -409,5 +409,38 @@ public enum MimiSchema {
         analyzed_at TEXT NOT NULL,
         account_type TEXT DEFAULT 'paper'
     );
+    CREATE TABLE IF NOT EXISTS user_watchlist (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        last_score REAL DEFAULT 0,
+        last_conclusion TEXT DEFAULT '',
+        last_analyzed_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS stock_analysis_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        analyzed_at TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        price REAL NOT NULL,
+        quant_score REAL NOT NULL,
+        entry_low REAL DEFAULT 0,
+        entry_high REAL DEFAULT 0,
+        pullback_price REAL DEFAULT 0,
+        breakout_price REAL DEFAULT 0,
+        stop_loss REAL DEFAULT 0,
+        take_profit_1 REAL DEFAULT 0,
+        take_profit_2 REAL DEFAULT 0,
+        final_conclusion TEXT NOT NULL,
+        ai_opinion TEXT DEFAULT '',
+        ai_origin TEXT DEFAULT '',
+        reasons_summary TEXT DEFAULT '',
+        data_source TEXT DEFAULT '',
+        data_status TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_stock_analysis_code ON stock_analysis_history(code, id DESC);
     """
 }

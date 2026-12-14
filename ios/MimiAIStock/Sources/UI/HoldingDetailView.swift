@@ -366,6 +366,15 @@ struct HoldingDetailView: View {
                     .font(.caption.bold())
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(MimiTheme.border).foregroundColor(.white).cornerRadius(8)
+
+                    NavigationLink {
+                        SingleStockAnalysisView(vm: vm, initialCode: item.code)
+                    } label: {
+                        Text("深度分析")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(MimiTheme.accentBlue.opacity(0.25)).foregroundColor(MimiTheme.accentBlue).cornerRadius(8)
+                    }
                 }
             }
             if !sellMessage.isEmpty {

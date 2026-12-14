@@ -18,6 +18,7 @@ final class AppViewModel: ObservableObject {
     let alertService: SmartAlertService?
     let intradayOpportunity: IntradayOpportunityService?
     let holdingCenter: HoldingCenterService?
+    let singleStockAnalyzer: SingleStockAnalyzerService?
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -116,6 +117,13 @@ final class AppViewModel: ObservableObject {
     @Published var holdingKlines: [String: [DailyBar]] = [:]
     private var latestHoldingQuotes: [String: (quote: SpotQuote, source: String, updatedAt: String, statusLabel: String)] = [:]
 
+    // 个股智能分析状态
+    @Published var isAnalyzingSingleStock: Bool = false
+    @Published var singleStockResult: SingleStockAnalysisResult? = nil
+    @Published var singleStockError: String = ""
+    @Published var userWatchlist: [UserWatchlistItem] = []
+    @Published var stockAnalysisHistory: [StockAnalysisHistoryRecord] = []
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -140,6 +148,7 @@ final class AppViewModel: ObservableObject {
             let alerts = SmartAlertService(db: database)
             let intraOpp = IntradayOpportunityService(repo: repository, db: database, alertService: alerts)
             let hCenter = HoldingCenterService(db: database)
+            let singleAnalyzer = SingleStockAnalyzerService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -155,6 +164,7 @@ final class AppViewModel: ObservableObject {
             self.alertService = alerts
             self.intradayOpportunity = intraOpp
             self.holdingCenter = hCenter
+            self.singleStockAnalyzer = singleAnalyzer
             self.selectedHoldingAccountTab = (try? database.getKV("selected_holding_account_tab")) ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
@@ -163,6 +173,7 @@ final class AppViewModel: ObservableObject {
             refreshBatchDState()
             refreshDeepSeekState()
             refreshAlertsState()
+            refreshSingleStockLists()
         } catch {
             self.db = nil
             self.repo = nil
@@ -179,6 +190,7 @@ final class AppViewModel: ObservableObject {
             self.alertService = nil
             self.intradayOpportunity = nil
             self.holdingCenter = nil
+            self.singleStockAnalyzer = nil
             self.initError = error.localizedDescription
         }
     }
@@ -828,5 +840,95 @@ final class AppViewModel: ObservableObject {
         let res = await ds.summarizeDailyReview(markdown: dailyReviewMarkdown)
         dailyReviewAI = res.text
         refreshDeepSeekState()
+    }
+
+    // MARK: - 个股智能分析
+    func refreshSingleStockLists() {
+        guard let singleStockAnalyzer else { return }
+        userWatchlist = singleStockAnalyzer.listWatchlist()
+        stockAnalysisHistory = singleStockAnalyzer.listAnalysisHistory(limit: 40)
+    }
+
+    func searchStocks(query: String) -> [StockLookupMatch] {
+        singleStockAnalyzer?.searchStocks(query: query) ?? []
+    }
+
+    func toggleWatchlist(code: String, name: String) {
+        guard let singleStockAnalyzer else { return }
+        if singleStockAnalyzer.isInWatchlist(code: code) {
+            singleStockAnalyzer.removeFromWatchlist(code: code)
+        } else {
+            let sc = singleStockResult?.code == code ? (singleStockResult?.scoreDetail.score ?? 0) : 0
+            let conc = singleStockResult?.code == code ? (singleStockResult?.conclusion.rawValue ?? "") : ""
+            singleStockAnalyzer.addToWatchlist(code: code, name: name, score: sc, conclusion: conc, analyzedAt: MimiDatabase.nowString())
+        }
+        refreshSingleStockLists()
+    }
+
+    func analyzeSingleStock(rawInput: String, runDeepSeek: Bool = true, forceRefreshAI: Bool = false) async {
+        guard let singleStockAnalyzer, let repo else { return }
+        singleStockError = ""
+
+        let code: String
+        var matchedName = ""
+        if let parsed = SingleStockAnalyzerService.parseStockCode(rawInput) {
+            code = parsed
+            matchedName = singleStockAnalyzer.searchStocks(query: parsed, limit: 1).first?.name ?? ""
+        } else if let match = singleStockAnalyzer.searchStocks(query: rawInput, limit: 1).first {
+            code = match.code
+            matchedName = match.name
+        } else {
+            singleStockError = "未识别到有效的 A 股代码或名称（支持主板/创业板/科创板/北交所）"
+            return
+        }
+
+        isAnalyzingSingleStock = true
+        defer { isAnalyzingSingleStock = false }
+
+        let quoteRes = await repo.spotQuotes(codes: [code], ttl: 15, forceRefresh: true)
+        let quote = quoteRes.quotes[code]
+        let resolvedName = quote?.name.isEmpty == false ? quote!.name : (matchedName.isEmpty ? code : matchedName)
+
+        let (bars, _, _) = await repo.getHist(code: code, days: 60, adjust: "qfq")
+
+        let paperH = paperUnifiedHoldings.first(where: { $0.code == code })
+        let liveH = liveUnifiedHoldings.first(where: { $0.code == code })
+        let mAllow = lastRegime?.allowTrade ?? true
+        let mAdvice = lastRegime?.advice ?? "震荡"
+
+        var eval = SingleStockAnalyzerService.evaluate(
+            code: code,
+            name: resolvedName,
+            quote: quote,
+            bars: bars,
+            dataSource: quoteRes.ok ? quoteRes.source : "失败",
+            updatedAt: quoteRes.ok ? quoteRes.updatedAt : "--",
+            dataStatus: quoteRes.ok ? quoteRes.statusLabel : "缺失",
+            paperSummary: paperSummary,
+            liveInitialCapital: liveInitialCapital,
+            liveAvailableCash: liveAvailableCash,
+            paperHolding: paperH,
+            liveHolding: liveH,
+            marketAllow: mAllow
+        )
+
+        if runDeepSeek && eval.hasReliablePricePlan, let deepSeek {
+            let report = await deepSeek.analyzeSingleStock(
+                code: eval.code, name: eval.name, tradeDate: todayString,
+                price: eval.currentPrice, pctChg: eval.quote?.pctChg ?? 0.0,
+                quantScore: eval.scoreDetail.score, subScores: eval.scoreDetail.subScores,
+                entryLow: eval.entryLow, entryHigh: eval.entryHigh,
+                stopLoss: eval.stopLoss, takeProfit1: eval.takeProfit1,
+                conclusion: eval.conclusion.rawValue, marketAdvice: mAdvice,
+                reasons: eval.scoreDetail.reasons, riskHints: eval.scoreDetail.riskHints,
+                forceRefresh: forceRefreshAI
+            )
+            eval.aiReport = report
+            refreshDeepSeekState()
+        }
+
+        singleStockResult = eval
+        singleStockAnalyzer.saveAnalysisHistory(eval, tradeDate: todayString)
+        refreshSingleStockLists()
     }
 }

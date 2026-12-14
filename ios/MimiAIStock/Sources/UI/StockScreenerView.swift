@@ -2,11 +2,49 @@ import SwiftUI
 
 struct StockScreenerView: View {
     @ObservedObject var vm: AppViewModel
+    @State private var quickStockQuery: String = ""
+    @State private var navigateToSingleStock: Bool = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // 个股智能分析入口卡
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("个股智能分析")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.white)
+                            Spacer()
+                            NavigationLink {
+                                SingleStockAnalysisView(vm: vm)
+                            } label: {
+                                Text("自选(\(vm.userWatchlist.count)) / 历史(\(vm.stockAnalysisHistory.count)) >")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(MimiTheme.accentBlue)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            TextField("输入任意A股代码或名称（如 600519）", text: $quickStockQuery)
+                                .textFieldStyle(.roundedBorder)
+                                .autocapitalization(.allCharacters)
+                                .disableAutocorrection(true)
+
+                            Button("分析") {
+                                navigateToSingleStock = true
+                            }
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(MimiTheme.accentBlue)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                        }
+                    }
+                    .cardStyle()
+                    .navigationDestination(isPresented: $navigateToSingleStock) {
+                        SingleStockAnalysisView(vm: vm, initialCode: quickStockQuery)
+                    }
+
                     // 顶部全市场扫描控制卡
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
