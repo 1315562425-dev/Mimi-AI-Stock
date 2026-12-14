@@ -7,151 +7,219 @@ struct MineView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                // 1. 策略与复盘
-                Section("策略验证与复盘") {
-                    NavigationLink {
-                        QuantV2HubView(vm: vm)
-                    } label: {
-                        Label("全市场智能投研 2.0（六策略/安心买/联合投研）", systemImage: "sparkles.rectangle.stack")
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 顶部系统状态总览卡
+                    controlCenterHeaderCard
 
-                    NavigationLink {
-                        BacktestSubView(vm: vm)
-                    } label: {
-                        Label("历史回测（A/B/C 对比）", systemImage: "chart.bar.xaxis")
-                    }
-
-                    NavigationLink {
-                        SignalEvalSubView(vm: vm)
-                    } label: {
-                        Label("策略实战评估中心", systemImage: "scope")
-                    }
-
-                    NavigationLink {
-                        DailyReviewSubView(vm: vm)
-                    } label: {
-                        Label("每日自动复盘", systemImage: "doc.text.magnifyingglass")
-                    }
-
-                    NavigationLink {
-                        PriceAlertsSubView(vm: vm)
-                    } label: {
-                        HStack {
-                            Label("智能价格提醒", systemImage: "bell.badge.fill")
-                            Spacer()
-                            Text("\(vm.alertRules.count) 条")
-                                .font(.caption)
-                                .foregroundColor(MimiTheme.accentBlue)
-                        }
-                    }
-
-                    NavigationLink {
-                        ModelSelfEvalSubView(vm: vm)
-                    } label: {
-                        Label("模型自我评估与实验", systemImage: "cpu")
-                    }
-
-                    NavigationLink {
-                        AIModelArenaView(vm: vm)
-                    } label: {
-                        Label("AI 模型竞技场（GPT/Gemini/DS）", systemImage: "trophy")
-                    }
-
-                    NavigationLink {
-                        StrategyLabView(vm: vm)
-                    } label: {
-                        Label("量化策略实验室（样本外验证）", systemImage: "flask")
-                    }
-
-                    NavigationLink {
-                        WeeklyButlerView(vm: vm)
-                    } label: {
-                        Label("智能交易管家与周报", systemImage: "shield.checkered")
-                    }
-                }
-                .listRowBackground(MimiTheme.bgCard)
-
-                // 2. 大模型统一管理与行情设置
-                Section("AI 模型与行情设置") {
-                    NavigationLink {
-                        MultiAIManagementView(vm: vm)
-                    } label: {
-                        HStack {
-                            Label("大模型管理（GPT / Gemini / DeepSeek）", systemImage: "cpu")
-                            Spacer()
-                            Text("主力：\(vm.multiAIConfig.primary.displayName)")
-                                .font(.caption)
-                                .foregroundColor(MimiTheme.accentBlue)
-                        }
-                    }
-
-                    NavigationLink {
-                        DeepSeekSettingsView(vm: vm)
-                    } label: {
-                        HStack {
-                            Label("DeepSeek 官方 API", systemImage: "brain.head.profile")
-                            Spacer()
-                            Text(vm.deepSeekConfigured ? "已配置" : "未配置")
-                                .font(.caption)
-                                .foregroundColor(vm.deepSeekConfigured ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                        }
-                    }
-
-                    if let auto = vm.automation {
+                    // 10 大分组卡片网格（每组进入独立二级页面）
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         NavigationLink {
-                            MarketAutomationSubView(auto: auto)
+                            AIModelCenterView(vm: vm)
                         } label: {
-                            Label("行情刷新设置", systemImage: "antenna.radiowaves.left.and.right")
+                            controlCard(
+                                title: "AI 模型中心",
+                                subtitle: enabledModelsSummary,
+                                icon: "cpu",
+                                tint: MimiTheme.accentBlue
+                            )
+                        }
+
+                        NavigationLink {
+                            SmartMonitoringCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "智能监控中心",
+                                subtitle: "提醒 \(vm.alertRules.count) · 潜力 \(vm.potentialPool.count)",
+                                icon: "bell.badge.fill",
+                                tint: MimiTheme.warnAmber
+                            )
+                        }
+
+                        NavigationLink {
+                            MarketAndStrategyCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "市场与策略中心",
+                                subtitle: vm.marketEnvV2?.regimeLabel ?? "六大策略/漏斗",
+                                icon: "chart.line.uptrend.xyaxis",
+                                tint: MimiTheme.stockUp
+                            )
+                        }
+
+                        NavigationLink {
+                            AIReportCardCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "AI 推荐成绩单",
+                                subtitle: "模型对比/胜率",
+                                icon: "trophy.fill",
+                                tint: MimiTheme.warnAmber
+                            )
+                        }
+
+                        NavigationLink {
+                            BacktestCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "回测中心",
+                                subtitle: "样本外/多市场验证",
+                                icon: "chart.bar.xaxis",
+                                tint: MimiTheme.accentBlue
+                            )
+                        }
+
+                        NavigationLink {
+                            AIReviewCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "AI 复盘中心",
+                                subtitle: "实盘\(vm.liveReviews.count) · 模拟\(vm.paperReviews.count)",
+                                icon: "doc.text.magnifyingglass",
+                                tint: MimiTheme.okGreen
+                            )
+                        }
+
+                        NavigationLink {
+                            AccountAnalyticsCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "账户与资产分析",
+                                subtitle: "曲线/集中度/风险",
+                                icon: "chart.pie.fill",
+                                tint: MimiTheme.accentBlue
+                            )
+                        }
+
+                        NavigationLink {
+                            UnifiedTrashView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "垃圾桶",
+                                subtitle: "\(vm.unifiedTrashItems.count) 项可恢复",
+                                icon: "trash.fill",
+                                tint: vm.unifiedTrashItems.isEmpty ? MimiTheme.textMuted : MimiTheme.stockUp
+                            )
+                        }
+
+                        NavigationLink {
+                            DataManagementCenterView(vm: vm, stage0Store: stage0Store)
+                        } label: {
+                            controlCard(
+                                title: "数据管理",
+                                subtitle: "\(vm.tableCounts.count) 表 · 备份/CSV",
+                                icon: "externaldrive.fill",
+                                tint: MimiTheme.okGreen
+                            )
+                        }
+
+                        NavigationLink {
+                            SystemSettingsCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "系统设置",
+                                subtitle: "80分门槛/主题/通知",
+                                icon: "gearshape.fill",
+                                tint: MimiTheme.textMuted
+                            )
                         }
                     }
                 }
-                .listRowBackground(MimiTheme.bgCard)
-
-                // 3. 数据备份与系统诊断
-                Section("数据与系统") {
-                    NavigationLink {
-                        UnifiedTrashView(vm: vm)
-                    } label: {
-                        HStack {
-                            Label("统一垃圾桶（实盘/模拟恢复）", systemImage: "trash")
-                            Spacer()
-                            Text("\(vm.unifiedTrashItems.count) 项")
-                                .font(.caption)
-                                .foregroundColor(vm.unifiedTrashItems.isEmpty ? MimiTheme.textMuted : MimiTheme.warnAmber)
-                        }
-                    }
-
-                    NavigationLink {
-                        BackupSubView(vm: vm, stage0Store: stage0Store)
-                    } label: {
-                        HStack {
-                            Label("数据备份与恢复", systemImage: "externaldrive.fill")
-                            Spacer()
-                            Text("\(vm.tableCounts.count)/27 表")
-                                .font(.caption)
-                                .foregroundColor(MimiTheme.okGreen)
-                        }
-                    }
-
-                    NavigationLink {
-                        SystemDiagSubView(vm: vm)
-                    } label: {
-                        Label("系统诊断与遥测", systemImage: "stethoscope")
-                    }
-                }
-                .listRowBackground(MimiTheme.bgCard)
+                .padding(16)
             }
-            .scrollContentBackground(.hidden)
             .background(MimiTheme.bgMain.ignoresSafeArea())
-            .navigationTitle("我的")
+            .navigationTitle("控制中心")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                vm.refreshMultiAIState()
+                vm.refreshTradeLedgers()
+            }
         }
+    }
+
+    private var enabledModelsSummary: String {
+        let active = AIModelKind.allCases.filter { vm.multiAIConfig.isEnabled($0) }
+        if active.isEmpty { return "纯量化（未开AI）" }
+        return active.map { $0 == .deepseek ? "DS Pro" : $0.displayName }.joined(separator: "+")
+    }
+
+    private var controlCenterHeaderCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("咪咪 AI 选股系统 2.0")
+                        .font(.headline)
+                        .foregroundColor(MimiTheme.textPrimary)
+                    Text("iPhone 全市场智能交易研究控制中心")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+                Spacer()
+                Text("v2.0")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(MimiTheme.navyPrimary.opacity(0.2))
+                    .foregroundColor(MimiTheme.accentBlue)
+                    .cornerRadius(6)
+            }
+            Divider().background(MimiTheme.border)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                statusPill("行情连接", value: vm.automation?.isOffline == true ? "离线/缓存" : "在线 (\(vm.telemetry.lastStatus))", ok: vm.automation?.isOffline != true)
+                statusPill("AI 模型", value: enabledModelsSummary, ok: !AIModelKind.allCases.filter { vm.multiAIConfig.isEnabled($0) }.isEmpty)
+                statusPill("最近扫描", value: vm.coverageReport?.updatedAt ?? "尚未扫描", ok: vm.coverageReport != nil)
+                statusPill("系统健康", value: vm.initError.isEmpty ? "数据库正常(\(vm.tableCounts.count)表)" : "存在异常", ok: vm.initError.isEmpty)
+            }
+        }
+        .cardStyle()
+    }
+
+    private func statusPill(_ title: String, value: String, ok: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundColor(MimiTheme.textMuted)
+            Text(value)
+                .font(.caption2.bold())
+                .foregroundColor(ok ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(MimiTheme.bgMain)
+        .cornerRadius(8)
+    }
+
+    private func controlCard(title: String, subtitle: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundColor(tint)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+            }
+            Text(title)
+                .font(.subheadline.bold())
+                .foregroundColor(MimiTheme.textPrimary)
+                .lineLimit(1)
+            Text(subtitle)
+                .font(.caption2)
+                .foregroundColor(MimiTheme.textMuted)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(MimiTheme.bgCard)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(MimiTheme.border, lineWidth: 1)
+        )
     }
 }
 
 // MARK: - 三大模型统一管理页面（OpenAI GPT / Google Gemini / DeepSeek）
-private struct MultiAIManagementView: View {
+struct MultiAIManagementView: View {
     @ObservedObject var vm: AppViewModel
     @State private var keyInputs: [AIModelKind: String] = [:]
     @State private var cfg: MultiAIConfig = MultiAIConfig()
@@ -520,7 +588,7 @@ private struct DeepSeekSettingsView: View {
 
 // MARK: - 2. 历史回测
 
-private struct BacktestSubView: View {
+struct BacktestSubView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
@@ -585,7 +653,7 @@ private struct BacktestSubView: View {
 
 // MARK: - 3. 策略实战评估中心（多周期、评分区间、策略风格、收益曲线、历史信号）
 
-private struct SignalEvalSubView: View {
+struct SignalEvalSubView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
@@ -721,7 +789,7 @@ private struct SignalEvalSubView: View {
 
 // MARK: - 4. 每日自动复盘
 
-private struct DailyReviewSubView: View {
+struct DailyReviewSubView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
@@ -774,7 +842,7 @@ private struct DailyReviewSubView: View {
 
 // MARK: - 5. 智能价格提醒管理
 
-private struct PriceAlertsSubView: View {
+struct PriceAlertsSubView: View {
     @ObservedObject var vm: AppViewModel
     @State private var codeInput: String = ""
     @State private var nameInput: String = ""
@@ -884,7 +952,7 @@ private struct PriceAlertsSubView: View {
 
 // MARK: - 6. 选股模型自我评估与独立参数实验
 
-private struct ModelSelfEvalSubView: View {
+struct ModelSelfEvalSubView: View {
     @ObservedObject var vm: AppViewModel
     @State private var expName: String = "实验策略A"
     @State private var expMinScore: Double = 82.0
@@ -979,7 +1047,7 @@ private struct ModelSelfEvalSubView: View {
 
 // MARK: - 5. 行情刷新 / 备份 / 系统诊断
 
-private struct MarketAutomationSubView: View {
+struct MarketAutomationSubView: View {
     @ObservedObject var auto: MarketAutomationService
 
     var body: some View {
@@ -1010,7 +1078,7 @@ private struct MarketAutomationSubView: View {
     }
 }
 
-private struct BackupSubView: View {
+struct BackupSubView: View {
     @ObservedObject var vm: AppViewModel
     @ObservedObject var stage0Store: Stage0SQLiteStore
 
@@ -1066,7 +1134,7 @@ private struct BackupSubView: View {
     }
 }
 
-private struct SystemDiagSubView: View {
+struct SystemDiagSubView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
@@ -1109,7 +1177,7 @@ private struct SystemDiagSubView: View {
     }
 }
 
-private struct AIModelArenaView: View {
+struct AIModelArenaView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
@@ -1148,7 +1216,7 @@ private struct AIModelArenaView: View {
     }
 }
 
-private struct StrategyLabView: View {
+struct StrategyLabView: View {
     @ObservedObject var vm: AppViewModel
     @State private var minScore: Double = 75.0
 
@@ -1196,7 +1264,7 @@ private struct StrategyLabView: View {
     }
 }
 
-private struct WeeklyButlerView: View {
+struct WeeklyButlerView: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {

@@ -1,17 +1,44 @@
 import SwiftUI
 
 enum MimiTheme {
-    static let bgMain = Color(red: 11/255, green: 15/255, blue: 25/255)         // #0b0f19
-    static let bgCard = Color(red: 17/255, green: 24/255, blue: 39/255)         // #111827
-    static let bgElevated = Color(red: 22/255, green: 31/255, blue: 48/255)     // #161f30
-    static let border = Color(red: 30/255, green: 41/255, blue: 59/255)         // #1e293b
-    static let accentBlue = Color(red: 59/255, green: 130/255, blue: 246/255)   // #3b82f6
+    private static func adaptive(dark: UIColor, light: UIColor) -> Color {
+        Color(UIColor { tc in tc.userInterfaceStyle == .dark ? dark : light })
+    }
+
+    static let bgMain = adaptive(
+        dark: UIColor(red: 11/255, green: 15/255, blue: 25/255, alpha: 1),
+        light: UIColor(red: 244/255, green: 246/255, blue: 250/255, alpha: 1)
+    )
+    static let bgCard = adaptive(
+        dark: UIColor(red: 17/255, green: 24/255, blue: 39/255, alpha: 1),
+        light: UIColor.white
+    )
+    static let bgElevated = adaptive(
+        dark: UIColor(red: 22/255, green: 31/255, blue: 48/255, alpha: 1),
+        light: UIColor(red: 238/255, green: 242/255, blue: 247/255, alpha: 1)
+    )
+    static let border = adaptive(
+        dark: UIColor(red: 30/255, green: 41/255, blue: 59/255, alpha: 1),
+        light: UIColor(red: 226/255, green: 232/255, blue: 240/255, alpha: 1)
+    )
+    static let navyPrimary = Color(red: 30/255, green: 58/255, blue: 138/255)   // 藏蓝主色 #1e3a8a
+    static let accentBlue = adaptive(
+        dark: UIColor(red: 59/255, green: 130/255, blue: 246/255, alpha: 1),
+        light: UIColor(red: 29/255, green: 78/255, blue: 216/255, alpha: 1)
+    )
     // A 股标准颜色：红涨绿跌
     static let stockUp = Color(red: 239/255, green: 68/255, blue: 68/255)       // #ef4444 (上涨红)
     static let stockDown = Color(red: 34/255, green: 197/255, blue: 94/255)     // #22c55e (下跌绿)
     static let okGreen = Color(red: 34/255, green: 197/255, blue: 94/255)       // #22c55e (系统正常)
     static let warnAmber = Color(red: 245/255, green: 158/255, blue: 11/255)    // #f59e0b
-    static let textMuted = Color(red: 148/255, green: 163/255, blue: 184/255)   // #94a3b8
+    static let textPrimary = adaptive(
+        dark: UIColor.white,
+        light: UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 1)
+    )
+    static let textMuted = adaptive(
+        dark: UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 1),
+        light: UIColor(red: 100/255, green: 116/255, blue: 139/255, alpha: 1)
+    )
 
     static func pnlColor(_ value: Double) -> Color {
         if value > 0 { return stockUp }
@@ -24,12 +51,25 @@ struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @StateObject private var stage0Store = Stage0SQLiteStore()
     @State private var selectedTab: Int = 0
+    @AppStorage("app_appearance_mode") private var appearanceMode: String = "system"
+
+    private var preferredScheme: ColorScheme? {
+        switch appearanceMode {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
 
     init(vm: AppViewModel) {
         self.vm = vm
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(red: 15/255, green: 22/255, blue: 36/255, alpha: 1.0)
+        appearance.backgroundColor = UIColor { tc in
+            tc.userInterfaceStyle == .dark
+                ? UIColor(red: 15/255, green: 22/255, blue: 36/255, alpha: 1.0)
+                : UIColor.systemBackground
+        }
         UITabBar.appearance().standardAppearance = appearance
         UITabBar.appearance().scrollEdgeAppearance = appearance
     }
@@ -69,6 +109,7 @@ struct ContentView: View {
                 .tag(4)
         }
         .tint(MimiTheme.accentBlue)
+        .preferredColorScheme(preferredScheme)
     }
 }
 

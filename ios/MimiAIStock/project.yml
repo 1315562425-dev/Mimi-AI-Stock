@@ -25,7 +25,6 @@ targets:
           - fetch
         BGTaskSchedulerPermittedIdentifiers:
           - com.mimistock.MimiAIStock.refresh
-        UIUserInterfaceStyle: "Dark"
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:
