@@ -239,7 +239,13 @@ final class MimiV3UpgradeTests: XCTestCase {
                 return (Data("{}".utf8), 200)
             }
         }
-        let mgr = AIProviderManager(db: db, keychain: V2MockKeychain(), transport: MockTransport())
+        final class V3MockKeychain: KeychainStoring {
+            private var store: [String: String] = [:]
+            func save(key: String, value: String) -> Bool { store[key] = value; return true }
+            func load(key: String) -> String? { store[key] }
+            func delete(key: String) -> Bool { store.removeValue(forKey: key); return true }
+        }
+        let mgr = AIProviderManager(db: db, keychain: V3MockKeychain(), transport: MockTransport())
         _ = mgr.saveAPIKey("sk-ds-test", for: .deepseek)
         mgr.setProviderEnabled(.deepseek, enabled: true)
         mgr.setProviderEnabled(.openai, enabled: false)
