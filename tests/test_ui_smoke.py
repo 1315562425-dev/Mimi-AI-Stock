@@ -43,7 +43,7 @@ def test_main_window_9_pages_and_responsive():
     assert [win.nav.item(i).text() for i in range(6)] == expected_nav
 
     # 验证精简合并标签页完整性
-    assert win.tab_recommend.count() == 3
+    assert win.tab_recommend.count() == 5
     assert win.tab_holdings.count() == 3
     assert win.tab_trades.count() == 3
     assert win.tab_eval.count() == 4

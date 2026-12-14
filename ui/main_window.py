@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai.engine import AIAnalyzer
+from ai.joint_research import JointResearchOrchestrator, MultiModelManager
 from backtest.engine import BacktestEngine
 from config.settings import APP_NAME, APP_VERSION, get_settings
 from core.health_check import CheckItem, SystemHealthChecker
@@ -49,6 +50,7 @@ from strategies.signal_tracker import SignalTracker
 from trading.engine import PaperTradingEngine
 from ui.autopilot_page import AutopilotAdvisorPage, StockRecommendationPage
 from ui.extra_pages import IntradayMonitorPage, SignalTrackerPage, StrategyEvalPage
+from ui.joint_research_page import JointResearchCenterPage, SafeBuyAndStrategyPage, ThreeModelSettingsPage
 from ui.theme import COLOR_DOWN, COLOR_FLAT, COLOR_UP, COLOR_WARN, DARK_QSS
 from ui.widgets import EquityChart, StatCard, Worker, fill_table, format_wan
 
@@ -71,6 +73,8 @@ class MainWindow(QMainWindow):
         self.tracker = SignalTracker(repo, db)
         self.lhb = LHBAnalyzer(repo, db)
         self.ai = AIAnalyzer(db)
+        self.multi_ai = MultiModelManager(db)
+        self.joint_research = JointResearchOrchestrator(db, self.multi_ai)
         self.advisor = PositionAdvisor(repo, db, self.ai)
         self.backtest = BacktestEngine(repo, db)
         self.trading = PaperTradingEngine(repo, db)
@@ -205,11 +209,16 @@ class MainWindow(QMainWindow):
         self.page_intraday = IntradayMonitorPage(self.intraday, self.repo, self.sectors, self._run_bg)
         self.page_tracker = SignalTrackerPage(self.tracker, self._run_bg, advisor=self.advisor)
         self.page_eval = StrategyEvalPage(self.db, self._run_bg)
+        self.page_safe_buy = SafeBuyAndStrategyPage(self.db)
+        self.page_joint_research = JointResearchCenterPage(self.db, self.repo, self.multi_ai, self.joint_research, self._run_bg)
+        self.page_three_models = ThreeModelSettingsPage(self.multi_ai, self._run_bg)
 
-        # 2. AI选股（今日精选卡片 + 全部候选列表 + 个股AI深度分析）
+        # 2. AI选股（今日精选卡片 + 全部候选列表 + 安心买入与六策略 + 三大模型联合投研 + 个股AI深度分析）
         self.tab_recommend = self._make_tabs([
             ("今日精选卡片", self.page_recommend),
             ("全部候选列表", self._build_screener_page()),
+            ("安心买入与六策略", self.page_safe_buy),
+            ("三大模型联合投研", self.page_joint_research),
             ("个股 AI 深度分析", self._build_ai_page()),
         ])
         # 3. 我的持仓（持仓诊断与顾问 + 模拟账户持仓 + 盘中监控与风险提醒）
@@ -1359,6 +1368,7 @@ class MainWindow(QMainWindow):
 
         s = get_settings()
         tabs = QTabWidget()
+        tabs.addTab(self.page_three_models, "三大模型管理 (GPT/Gemini/DS Pro)")
 
         # Tab 1: AI 模型与双模型配置
         tab_ai = QWidget()

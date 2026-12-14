@@ -370,6 +370,113 @@ CREATE TABLE IF NOT EXISTS ai_signal_eval (
     UNIQUE(trade_date, code)
 );
 CREATE INDEX IF NOT EXISTS idx_ai_eval_date ON ai_signal_eval(trade_date, code);
+CREATE TABLE IF NOT EXISTS funnel_pool (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    layer INTEGER NOT NULL,
+    layer_name TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    score REAL DEFAULT 0,
+    strategies TEXT DEFAULT '',
+    entered_at TEXT NOT NULL,
+    enter_reason TEXT DEFAULT '',
+    eliminated_at TEXT DEFAULT '',
+    eliminate_reason TEXT DEFAULT '',
+    status TEXT DEFAULT 'active'
+);
+CREATE TABLE IF NOT EXISTS strategy_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    strategy_name TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    price REAL NOT NULL,
+    score REAL DEFAULT 0,
+    stop_loss REAL DEFAULT 0,
+    take_profit REAL DEFAULT 0,
+    market_regime TEXT DEFAULT '',
+    ret_1d REAL,
+    ret_3d REAL,
+    ret_5d REAL,
+    mfe_pct REAL,
+    mae_pct REAL,
+    hit_sl INTEGER DEFAULT 0,
+    hit_tp INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    UNIQUE(trade_date, strategy_name, code)
+);
+CREATE TABLE IF NOT EXISTS potential_pool (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    price REAL NOT NULL,
+    pattern TEXT DEFAULT '',
+    potential_trigger TEXT DEFAULT '',
+    watch_zone TEXT DEFAULT '',
+    invalid_condition TEXT DEFAULT '',
+    risk_factors TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(trade_date, code)
+);
+CREATE TABLE IF NOT EXISTS safe_buy_research (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    rating TEXT NOT NULL,
+    buy_mode TEXT DEFAULT '',
+    checks_passed INTEGER DEFAULT 0,
+    checks_json TEXT DEFAULT '{}',
+    entry_low REAL DEFAULT 0,
+    entry_high REAL DEFAULT 0,
+    stop_loss REAL DEFAULT 0,
+    take_profit_1 REAL DEFAULT 0,
+    take_profit_2 REAL DEFAULT 0,
+    reward_risk REAL DEFAULT 0,
+    can_buy INTEGER DEFAULT 0,
+    pause_reason TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(trade_date, code)
+);
+CREATE TABLE IF NOT EXISTS joint_research_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    research_mode TEXT NOT NULL,
+    enabled_models TEXT NOT NULL,
+    judge_model TEXT DEFAULT '',
+    verdict TEXT NOT NULL,
+    total_tokens INTEGER DEFAULT 0,
+    total_cost_usd REAL DEFAULT 0,
+    report_json TEXT NOT NULL,
+    data_source TEXT DEFAULT '',
+    data_timestamp TEXT DEFAULT '',
+    ret_1d REAL,
+    ret_3d REAL,
+    ret_5d REAL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_provider_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    calls INTEGER DEFAULT 0,
+    failures INTEGER DEFAULT 0,
+    cache_hits INTEGER DEFAULT 0,
+    prompt_tokens INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    total_tokens INTEGER DEFAULT 0,
+    cost_usd REAL DEFAULT 0,
+    avg_latency_ms REAL DEFAULT 0,
+    last_error TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(trade_date, provider, model_id)
+);
 """
 
 
