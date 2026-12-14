@@ -237,7 +237,7 @@ struct CopyLiveToPaperSheet: View {
             map[p.code] = (p.code, p.name, p.qty, p.costPrice, p.stopLoss, p.takeProfit)
         }
         for h in vm.userHoldings where map[h.code] == nil {
-            map[h.code] = (h.code, h.name, h.qty, h.costPrice, h.stopLoss, h.takeProfit)
+            map[h.code] = (h.code, h.name, h.qty, h.costPrice, h.stopLoss, h.takeProfit1)
         }
         return map.values.sorted { $0.code < $1.code }
     }
