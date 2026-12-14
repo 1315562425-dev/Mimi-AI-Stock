@@ -1144,7 +1144,7 @@ final class AppViewModel: ObservableObject {
             StockScorer.score(indicatorBar: $0, sectorRank: sectorRank)
         }
         let acctEquity = paperLedgerOutcome?.dashboard.totalAssets ?? paperSummary?.total ?? 10000.0
-        let acctCash = paperLedgerOutcome?.dashboard.cash ?? paperSummary?.cash ?? 10000.0
+        let acctCash = paperLedgerOutcome?.dashboard.availableCash ?? paperSummary?.cash ?? 10000.0
         let freshPlan: TradePlan? = lastInd.map {
             TradePlanner.buildPlan(indicatorBar: $0, totalEquity: acctEquity, availCash: acctCash)
         }
