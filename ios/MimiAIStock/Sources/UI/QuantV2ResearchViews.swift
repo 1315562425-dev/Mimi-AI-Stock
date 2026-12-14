@@ -183,6 +183,41 @@ struct ScanCoverageAndFunnelView: View {
                 }
                 .cardStyle()
             }
+
+            if !vm.l5Traces.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("L5 ≥ 80 分逐只追溯（与 AI 选股正式精选同源）")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                    ForEach(vm.l5Traces) { tr in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("\(tr.code) \(tr.name)")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Text(String(format: "L5: %.1f · %@", tr.l5Score, tr.passedFormalPick ? "已入选正式精选" : "未入选"))
+                                    .font(.caption2.bold())
+                                    .foregroundColor(tr.passedFormalPick ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                            }
+                            if !tr.passedFormalPick && !tr.notFormalReason.isEmpty {
+                                Text("未通过原因：\(tr.notFormalReason)")
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
+                            if tr.isDataExpired || tr.isDataMissing {
+                                Text("数据状态：\(tr.isDataExpired ? "行情过期" : "")\(tr.isDataMissing ? " 数据缺失" : "")")
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.stockUp)
+                            }
+                        }
+                        .padding(8)
+                        .background(MimiTheme.bgMain)
+                        .cornerRadius(8)
+                    }
+                }
+                .cardStyle()
+            }
         }
     }
 
@@ -313,17 +348,34 @@ struct SixStrategiesV2View: View {
 
 struct SafeBuyResearchV2View: View {
     @ObservedObject var vm: AppViewModel
+    @State private var showRejected: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("安心买入 7 项健康检查（S/A/B/C 为交易条件质量评级，非上涨概率）")
-                .font(.caption2)
-                .foregroundColor(MimiTheme.textMuted)
+        let buyable = vm.safeBuyAssessments.filter { $0.canBuy }
+        let rejected = vm.safeBuyAssessments.filter { !$0.canBuy }
+        let displayed = showRejected ? vm.safeBuyAssessments : buyable
 
-            if vm.safeBuyAssessments.isEmpty {
-                emptyPlaceholder("暂无安心买入评估结果，请先运行全市场扫描。")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("安心买入 8 项严格检查（宁缺毋滥 · 仅代表交易条件质量，非上涨概率）")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+                Spacer()
+                if !rejected.isEmpty {
+                    Button(showRejected ? "仅看通过(\(buyable.count))" : "查看未通过(\(rejected.count))") {
+                        showRejected.toggle()
+                    }
+                    .font(.caption2.bold())
+                    .foregroundColor(MimiTheme.accentBlue)
+                }
+            }
+
+            if displayed.isEmpty {
+                emptyPlaceholder(vm.safeBuyAssessments.isEmpty
+                    ? "暂无安心买入评估结果，请先运行全市场扫描。"
+                    : "今日暂无通过全部 8 项严格检查的安心买入股票（宁缺毋滥）。")
             } else {
-                ForEach(vm.safeBuyAssessments) { sb in
+                ForEach(displayed) { sb in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("\(sb.code) \(sb.name)")
@@ -438,6 +490,14 @@ struct PotentialPoolV2View: View {
 struct JointResearchListV2View: View {
     @ObservedObject var vm: AppViewModel
     @State private var selectedReport: JointResearchReport? = nil
+    @State private var stockQuery: String = ""
+    @State private var selectedCode: String = ""
+    @State private var selectedName: String = ""
+    @State private var selectedTopic: String = "全面联合投研"
+    @State private var selectedModels: Set<AIModelKind> = [.deepseek]
+    @State private var statusMsg: String = ""
+
+    private let topics = ["全面联合投研", "基本面与行业分析", "技术面与短线买点", "公告与反方风险审查", "1～5日情景推演"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -460,9 +520,152 @@ struct JointResearchListV2View: View {
                 .cardStyle()
             }
 
+            // 手动选择股票 + 研究项目 + 可用大模型
+            VStack(alignment: .leading, spacing: 10) {
+                Text("手动联合投研（已取消自动选股，用户手动选择后才调用API）")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+
+                HStack(spacing: 8) {
+                    TextField("输入股票代码或名称搜索", text: $stockQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    if !selectedCode.isEmpty {
+                        Text("已选：\(selectedCode) \(selectedName)")
+                            .font(.caption2.bold())
+                            .foregroundColor(MimiTheme.okGreen)
+                    }
+                }
+
+                // 候选快捷选择（来自统一候选池 / 匹配结果）
+                let matches = vm.unifiedEntities.filter {
+                    stockQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                        ? true
+                        : ($0.code.contains(stockQuery) || $0.name.localizedCaseInsensitiveContains(stockQuery))
+                }.prefix(8)
+                if !matches.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(matches)) { ent in
+                                Button {
+                                    selectedCode = ent.code
+                                    selectedName = ent.name
+                                } label: {
+                                    Text("\(ent.code) \(ent.name)")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8).padding(.vertical, 5)
+                                        .background(selectedCode == ent.code ? MimiTheme.accentBlue : MimiTheme.bgMain)
+                                        .foregroundColor(.white)
+                                        .cornerRadius(6)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 研究项目
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(topics, id: \.self) { t in
+                            Button {
+                                selectedTopic = t
+                            } label: {
+                                Text(t)
+                                    .font(.caption2)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(selectedTopic == t ? MimiTheme.accentBlue.opacity(0.25) : MimiTheme.bgMain)
+                                    .foregroundColor(selectedTopic == t ? MimiTheme.accentBlue : MimiTheme.textMuted)
+                                    .cornerRadius(6)
+                            }
+                        }
+                    }
+                }
+
+                // 模型多选（支持单模型 / 双模型 / 三模型；不可用模型禁用并提示）
+                let availList = vm.availableAIModels()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("选择大模型（单模型标注单模型研究，多模型执行交叉审查与反方质疑）：")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                    HStack(spacing: 8) {
+                        ForEach(availList, id: \.kind) { item in
+                            let isOn = selectedModels.contains(item.kind) && item.available
+                            Button {
+                                guard item.available else { return }
+                                if selectedModels.contains(item.kind) {
+                                    selectedModels.remove(item.kind)
+                                } else {
+                                    selectedModels.insert(item.kind)
+                                }
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(item.kind.displayName)
+                                        .font(.caption2.bold())
+                                    Text(item.available ? item.reason : "不可用")
+                                        .font(.system(size: 9))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(item.available ? (isOn ? MimiTheme.accentBlue : MimiTheme.bgMain) : MimiTheme.bgMain.opacity(0.4))
+                                .foregroundColor(item.available ? .white : MimiTheme.textMuted)
+                                .cornerRadius(8)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(isOn ? MimiTheme.accentBlue : MimiTheme.border, lineWidth: 1))
+                            }
+                            .disabled(!item.available)
+                        }
+                    }
+                }
+
+                Button {
+                    let targetCode = !selectedCode.isEmpty ? selectedCode : stockQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !targetCode.isEmpty else {
+                        statusMsg = "请先输入或选择股票"
+                        return
+                    }
+                    let chosen = Array(selectedModels).filter { k in availList.first(where: { $0.kind == k })?.available == true }
+                    guard !chosen.isEmpty else {
+                        statusMsg = "请至少选择 1 个可用大模型"
+                        return
+                    }
+                    statusMsg = "正在启动 \(chosen.map { $0.displayName }.joined(separator: "+")) 研究..."
+                    Task {
+                        let rep = await vm.runManualJointResearch(
+                            code: targetCode,
+                            name: selectedName.isEmpty ? targetCode : selectedName,
+                            topic: selectedTopic,
+                            selectedModels: chosen,
+                            forceRefresh: true
+                        )
+                        statusMsg = rep == nil ? "研究失败，请检查模型配置" : "研究完成：\(rep!.researchMode)"
+                    }
+                } label: {
+                    HStack {
+                        if vm.isRunningJointResearch {
+                            ProgressView().scaleEffect(0.8)
+                        }
+                        Text(vm.isRunningJointResearch ? "正在联合投研..." : "开始研究")
+                            .font(.caption.bold())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(MimiTheme.accentBlue)
+                    .foregroundColor(.white)
+                    .cornerRadius(8)
+                }
+                .disabled(vm.isRunningJointResearch)
+
+                if !statusMsg.isEmpty {
+                    Text(statusMsg)
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.accentBlue)
+                }
+            }
+            .cardStyle()
+
             let reports = Array(vm.jointReports.values).sorted { $0.code < $1.code }
             if reports.isEmpty {
-                emptyPlaceholder("暂无联合投研报告。执行全市场扫描后将自动为 Top5 生成研究报告。")
+                emptyPlaceholder("暂无手动联合投研报告。请在上方选择股票、研究项目与可用模型后点击「开始研究」。")
             } else {
                 ForEach(reports) { rep in
                     VStack(alignment: .leading, spacing: 8) {

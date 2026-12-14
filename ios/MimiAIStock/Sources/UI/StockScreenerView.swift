@@ -116,10 +116,8 @@ struct StockScreenerView: View {
                     // 0. 盘中机会（前台定时扫描，严格 80 分门槛）
                     IntradayOpportunitySection(vm: vm)
 
-                    // 0.5 Top5 观察股自动 AI 分析（不要求 80 分，但绝不伪装为正式精选）
-                    if !vm.top5Reports.isEmpty || !vm.top5StatusMessage.isEmpty {
-                        Top5WatchReportsSection(vm: vm)
-                    }
+                    // 0.5 Top5 观察股（自动量化筛选，最多5只，不自动调用AI）
+                    Top5WatchReportsSection(vm: vm)
 
                     // 1. 正式精选（≥80分）
                     HStack {
@@ -173,10 +171,10 @@ struct StockScreenerView: View {
                         }
                     }
 
-                    // 3. 候补观察（75~79分）
+                    // 3. 候补观察（75~79分 · 默认量化 + 结构化结论 + 手动大模型分析）
                     if !vm.backupPicks.isEmpty {
                         HStack {
-                            Text("候补观察（75~79分 · 仅参考）")
+                            Text("候补观察（75~79分 · 默认量化）")
                                 .font(.subheadline.bold())
                                 .foregroundColor(MimiTheme.warnAmber)
                             Spacer()
@@ -187,7 +185,7 @@ struct StockScreenerView: View {
                         .padding(.top, 4)
 
                         ForEach(vm.backupPicks) { item in
-                            PickDecisionCard(item: item, isFormal: false, vm: vm)
+                            BackupWatchStructuredCard(item: item, vm: vm)
                         }
                     }
                 }
@@ -738,16 +736,18 @@ private struct IntradayOpportunityCard: View {
 
 private struct Top5WatchReportsSection: View {
     @ObservedObject var vm: AppViewModel
-    @State private var selectedReport: Top5WatchAIReport? = nil
+    @State private var manualTarget: UnifiedStockEntity? = nil
+    @State private var selectedJointReport: JointResearchReport? = nil
 
     var body: some View {
+        let top5Entities = Array(vm.unifiedEntities.filter { $0.isTop5 }.prefix(5))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Top5 观察股自动 AI 分析")
+                Text("Top5 量化观察池（自动量化 · 手动AI）")
                     .font(.subheadline.bold())
                     .foregroundColor(MimiTheme.warnAmber)
                 Spacer()
-                Text("\(vm.top5Reports.count)/5 只")
+                Text("\(top5Entities.count)/5 只")
                     .font(.caption.bold().monospacedDigit())
                     .foregroundColor(MimiTheme.textMuted)
             }
@@ -755,48 +755,250 @@ private struct Top5WatchReportsSection: View {
             if !vm.top5StatusMessage.isEmpty {
                 Text(vm.top5StatusMessage)
                     .font(.caption2)
-                    .foregroundColor(vm.top5BudgetPaused ? MimiTheme.stockUp : MimiTheme.textMuted)
+                    .foregroundColor(MimiTheme.textMuted)
             }
 
-            ForEach(vm.top5Reports) { rep in
-                Button {
-                    selectedReport = rep
-                } label: {
+            if top5Entities.isEmpty {
+                Text("当前 Top5 观察池为空（不强行凑数，点击「全市场扫描」更新）")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+            } else {
+                ForEach(top5Entities) { ent in
+                    let aiRep = vm.jointReports[ent.code]
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("#\(rep.marketRank) \(rep.name) \(rep.code)")
+                            Text("#\(ent.candidateRank) \(ent.name) \(ent.code)")
                                 .font(.subheadline.bold()).foregroundColor(.white)
-                            Text(rep.isFormalPick ? "正式精选" : "观察股")
+                            Text(ent.isFormalPick ? "正式精选" : "Top5观察")
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background((rep.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber).opacity(0.22))
-                                .foregroundColor(rep.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber)
+                                .background((ent.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber).opacity(0.22))
+                                .foregroundColor(ent.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber)
                                 .cornerRadius(4)
                             Spacer()
-                            Text(String(format: "%.1f分", rep.quantScore))
+                            Text(String(format: "量化 %.1f分", ent.quantScore))
                                 .font(.caption.bold().monospacedDigit())
-                                .foregroundColor(rep.isFormalPick ? MimiTheme.stockUp : .white)
+                                .foregroundColor(ent.isFormalPick ? MimiTheme.stockUp : .white)
                         }
+
                         HStack {
-                            Text("现价 \(String(format: "%.2f", rep.price)) · AI结论：\(rep.aiConclusion.rawValue)")
-                                .font(.caption2.bold()).foregroundColor(MimiTheme.okGreen)
+                            Text(String(format: "现价 %.2f (%+.2f%%)", ent.price, ent.pctChg))
+                                .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.pnlColor(ent.pctChg))
                             Spacer()
-                            Text("\(rep.usedProvider)\(rep.fromCache ? "(缓存)" : "")")
-                                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                            if let aiRep {
+                                Button("查看AI研究(\(aiRep.researchMode))") {
+                                    selectedJointReport = aiRep
+                                }
+                                .font(.caption2.bold())
+                                .foregroundColor(MimiTheme.okGreen)
+                            } else {
+                                Text("未执行AI研究（默认量化分析）")
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
                         }
-                        Text("区间 \(String(format: "%.2f~%.2f", rep.entryLow, rep.entryHigh)) · 止损 \(String(format: "%.2f", rep.stopLoss)) · 止盈1 \(String(format: "%.2f", rep.takeProfit1))")
-                            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+
+                        HStack(spacing: 8) {
+                            Button("选择模型启动AI研究") {
+                                manualTarget = ent
+                            }
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(MimiTheme.accentBlue)
+                            .foregroundColor(.white)
+                            .cornerRadius(6)
+
+                            Button("+ 自选") {
+                                vm.addStockToWatchlist(code: ent.code, name: ent.name, source: "Top5观察池", autoCategory: .shortTerm)
+                            }
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(MimiTheme.bgMain)
+                            .foregroundColor(MimiTheme.accentBlue)
+                            .cornerRadius(6)
+                        }
                     }
                     .padding(10)
                     .background(MimiTheme.bgElevated)
                     .cornerRadius(8)
                 }
-                .buttonStyle(.plain)
             }
         }
         .cardStyle()
-        .sheet(item: $selectedReport) { rep in
-            Top5WatchDetailSheet(rep: rep)
+        .sheet(item: $manualTarget) { ent in
+            ManualModelPickerSheet(
+                title: "Top5 手动 AI 研究：\(ent.code) \(ent.name)",
+                vm: vm,
+                onConfirm: { models in
+                    await vm.runManualTop5AIResearch(entity: ent, selectedModels: models)
+                }
+            )
+        }
+        .sheet(item: $selectedJointReport) { rep in
+            JointResearchDetailSheet(report: rep)
+        }
+    }
+}
+
+private struct BackupWatchStructuredCard: View {
+    let item: WatchlistItem
+    @ObservedObject var vm: AppViewModel
+    @State private var showModelPicker = false
+    @State private var showReport: JointResearchReport? = nil
+
+    var body: some View {
+        let ent = vm.unifiedEntities.first { $0.code == item.code }
+        let structured = ent.map { StructuredWatchConclusion.buildFromQuant(entity: $0) }
+        let aiRep = vm.jointReports[item.code]
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(item.code) \(item.name)")
+                    .font(.subheadline.bold()).foregroundColor(.white)
+                Spacer()
+                Text(String(format: "%.2f元 · 量化 %.1f分", item.price, item.score))
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundColor(MimiTheme.warnAmber)
+            }
+
+            if let sc = structured {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("技术面方向：\(sc.technicalDirection) · 实时确认：\(sc.realtimeConfirmed ? "已确认" : "未确认")")
+                        .font(.caption2.bold())
+                        .foregroundColor(sc.realtimeConfirmed ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                    Text("当前依据：\(sc.currentBasis.joined(separator: "；"))")
+                        .font(.caption2).foregroundColor(.white)
+                    Text("缺失条件：\(sc.missingConditions.joined(separator: "；"))")
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    Text("下一步观察：\(sc.nextWatchCondition)")
+                        .font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                    Text("当前操作建议：\(sc.actionAdvice)")
+                        .font(.caption2.bold()).foregroundColor(.white)
+                }
+                .padding(8)
+                .background(MimiTheme.bgMain)
+                .cornerRadius(8)
+            }
+
+            HStack(spacing: 8) {
+                Button("大模型分析") {
+                    showModelPicker = true
+                }
+                .font(.caption2.bold())
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(MimiTheme.accentBlue)
+                .foregroundColor(.white)
+                .cornerRadius(6)
+
+                if let aiRep {
+                    Button("查看报告(\(aiRep.researchMode))") {
+                        showReport = aiRep
+                    }
+                    .font(.caption2.bold())
+                    .foregroundColor(MimiTheme.okGreen)
+                }
+
+                Spacer()
+                Button("+ 自选") {
+                    vm.addStockToWatchlist(code: item.code, name: item.name, source: "候补观察", autoCategory: .potential)
+                }
+                .font(.caption2.bold())
+                .foregroundColor(MimiTheme.accentBlue)
+            }
+        }
+        .cardStyle()
+        .sheet(isPresented: $showModelPicker) {
+            ManualModelPickerSheet(
+                title: "候补观察大模型分析：\(item.code) \(item.name)",
+                vm: vm,
+                onConfirm: { models in
+                    _ = await vm.runManualJointResearch(
+                        code: item.code, name: item.name,
+                        topic: "候补观察突破与确认条件分析",
+                        selectedModels: models, forceRefresh: true
+                    )
+                }
+            )
+        }
+        .sheet(item: $showReport) { rep in
+            JointResearchDetailSheet(report: rep)
+        }
+    }
+}
+
+struct ManualModelPickerSheet: View {
+    let title: String
+    @ObservedObject var vm: AppViewModel
+    let onConfirm: ([AIModelKind]) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<AIModelKind> = [.deepseek]
+    @State private var isRunning = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundColor(.white)
+                Text("请选择一个或多个可用大模型（确认后才会调用真实 API）：")
+                    .font(.caption)
+                    .foregroundColor(MimiTheme.textMuted)
+
+                let avail = vm.availableAIModels()
+                ForEach(avail, id: \.kind) { item in
+                    Button {
+                        guard item.available else { return }
+                        if chosen.contains(item.kind) { chosen.remove(item.kind) } else { chosen.insert(item.kind) }
+                    } label: {
+                        HStack {
+                            Image(systemName: item.available ? (chosen.contains(item.kind) ? "checkmark.square.fill" : "square") : "xmark.circle")
+                                .foregroundColor(item.available ? MimiTheme.accentBlue : MimiTheme.textMuted)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.kind.displayName).font(.subheadline.bold()).foregroundColor(item.available ? .white : MimiTheme.textMuted)
+                                Text(item.available ? "版本：\(item.reason)" : item.reason)
+                                    .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                            }
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(MimiTheme.bgCard)
+                        .cornerRadius(8)
+                    }
+                    .disabled(!item.available)
+                }
+
+                let validChosen = Array(chosen).filter { k in avail.first(where: { $0.kind == k })?.available == true }
+                Button {
+                    guard !validChosen.isEmpty else { return }
+                    isRunning = true
+                    Task {
+                        await onConfirm(validChosen)
+                        isRunning = false
+                        dismiss()
+                    }
+                } label: {
+                    HStack {
+                        if isRunning { ProgressView().scaleEffect(0.8) }
+                        Text(isRunning ? "正在调用模型..." : "确认启动研究（\(validChosen.count)个模型）")
+                            .font(.subheadline.bold())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(validChosen.isEmpty ? MimiTheme.border : MimiTheme.accentBlue)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
+                }
+                .disabled(validChosen.isEmpty || isRunning)
+
+                Spacer()
+            }
+            .padding(16)
+            .background(MimiTheme.bgMain.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
         }
     }
 }

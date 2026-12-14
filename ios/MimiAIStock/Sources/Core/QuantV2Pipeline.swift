@@ -401,13 +401,28 @@ public struct PotentialStockItem: Codable, Equatable, Identifiable {
 }
 
 public enum PotentialPoolEngine {
+    public static let minQuantScore: Double = 65.0
+
     public static func evaluate(
         indicatorBar: IndicatorBar,
         code: String,
         name: String,
         sectorRank: Int? = nil,
-        rs20d: Double = 0.0
+        rs20d: Double = 0.0,
+        quantScore: Double? = nil,
+        hasValidStrategySignal: Bool = true,
+        sectorPct: Double? = nil,
+        previousScore: Double? = nil,
+        isDataExpired: Bool = false
     ) -> PotentialStockItem? {
+        guard !isDataExpired else { return nil }
+        if let q = quantScore, q < minQuantScore { return nil }
+        if !hasValidStrategySignal { return nil }
+        if let sp = sectorPct, sp < -1.5 { return nil }
+        if let prev = previousScore, let q = quantScore, (prev - q) >= 5.0 {
+            return nil
+        }
+
         let bar = indicatorBar.bar
         let close = bar.close
         let ma5 = indicatorBar.ma5 ?? 0.0
@@ -540,7 +555,12 @@ public enum SafeBuyResearchEngine {
         sectorRank: Int? = nil,
         rsDiffPct: Double = 0.0,
         hasMajorRisk: Bool = false,
-        majorRiskNote: String = ""
+        majorRiskNote: String = "",
+        quantScore: Double? = nil,
+        sectorPct: Double? = nil,
+        isDataExpired: Bool = false,
+        isDataMissing: Bool = false,
+        barsCount: Int = 30
     ) -> SafeBuyAssessment {
         let bar = indicatorBar.bar
         let close = bar.close
@@ -557,23 +577,25 @@ public enum SafeBuyResearchEngine {
         let tp2 = MarketRules.roundPrice(close + max(0.01, close - stopLoss) * 3.0)
         let rr = tradePlan.rewardRisk
 
-        let c1Trend = close > ma20 && ma20 > 0 && ma5 >= ma20
-        let c2Vol = amount >= 1.0e8 && !(vr >= 2.5 && pct < 0)
-        let c3Sector = sectorRank.map { $0 <= 15 } ?? true
-        let c4RS = rsDiffPct >= -1.0
+        let c1Quant = quantScore.map { $0 >= 72.0 } ?? true
+        let c2Pattern = close > ma20 && ma20 > 0 && ma5 >= ma20 && amount >= 1.0e8 && !(vr >= 2.5 && pct < 0)
+        let c3Sector = (sectorRank.map { $0 <= 12 } ?? false) && (sectorPct.map { $0 >= -1.0 } ?? true) && rsDiffPct >= -1.0
         let biasMa20 = ma20 > 0 ? ((close / ma20 - 1.0) * 100.0) : 0.0
-        let c5Pos = (close <= entryHigh * 1.015) && (biasMa20 <= 12.0) && (pct < 8.0)
-        let c6RR = rr >= 1.8 && stopLoss < close && close < tp1
-        let c7Fund = !hasMajorRisk
+        let c4Pos = (close <= entryHigh * 1.01) && (biasMa20 <= 10.0) && (pct < 6.0)
+        let c5RR = rr >= 2.0 && close < tp1
+        let c6Fund = !hasMajorRisk && !MarketRules.isST(name: name) && !name.contains("退")
+        let c7Data = !isDataExpired && !isDataMissing && barsCount >= 25 && close > 0
+        let c8Stop = stopLoss > 0 && stopLoss < close && stopLoss < entryLow
 
         let checks: [SafeBuyCheckItem] = [
-            SafeBuyCheckItem(title: "1. 趋势健康", ok: c1Trend, detail: String(format: "现价%.2f vs MA20(%.2f)", close, ma20)),
-            SafeBuyCheckItem(title: "2. 量价健康", ok: c2Vol, detail: String(format: "成交%.2f亿 · 量比%.2f", amount / 1e8, vr)),
-            SafeBuyCheckItem(title: "3. 板块健康", ok: c3Sector, detail: "板块排名 \(sectorRank.map { "\($0)" } ?? "未映射")"),
-            SafeBuyCheckItem(title: "4. 相对强度", ok: c4RS, detail: String(format: "相对强度 %+.2f%%", rsDiffPct)),
-            SafeBuyCheckItem(title: "5. 买入位置", ok: c5Pos, detail: String(format: "MA20偏离 %+.1f%% · 理想上限 %.2f", biasMa20, entryHigh)),
-            SafeBuyCheckItem(title: "6. 风险收益", ok: c6RR, detail: String(format: "盈亏比 %.1f:1 · 止损 %.2f", rr, stopLoss)),
-            SafeBuyCheckItem(title: "7. 公告/财务/基本风险", ok: c7Fund, detail: hasMajorRisk ? majorRiskNote : "未见停牌/退市等重大异常(无独立公告源)")
+            SafeBuyCheckItem(title: "1. 量化评分", ok: c1Quant, detail: quantScore.map { String(format: "综合量化 %.1f 分（门槛 ≥ 72）", $0) } ?? "未传入量化分"),
+            SafeBuyCheckItem(title: "2. 技术形态与量价", ok: c2Pattern, detail: String(format: "现价%.2f vs MA20(%.2f) · 成交%.2f亿 · 量比%.2f", close, ma20, amount / 1e8, vr)),
+            SafeBuyCheckItem(title: "3. 板块强度", ok: c3Sector, detail: "板块排名 \(sectorRank.map { "\($0)" } ?? "未映射") · 相对强度 \(String(format: "%+.2f%%", rsDiffPct))"),
+            SafeBuyCheckItem(title: "4. 买入价格位置", ok: c4Pos, detail: String(format: "MA20偏离 %+.1f%% · 理想上限 %.2f", biasMa20, entryHigh)),
+            SafeBuyCheckItem(title: "5. 风险收益比", ok: c5RR, detail: String(format: "盈亏比 %.1f:1（门槛 ≥ 2.0）", rr)),
+            SafeBuyCheckItem(title: "6. 公告与基本面风险", ok: c6Fund, detail: hasMajorRisk ? majorRiskNote : "未见ST/退市等重大异常(无独立公告源)"),
+            SafeBuyCheckItem(title: "7. 数据完整性与时效性", ok: c7Data, detail: isDataExpired ? "行情数据已过期" : (isDataMissing ? "行情数据缺失" : "K线 \(barsCount) 日有效")),
+            SafeBuyCheckItem(title: "8. 止损与失效条件", ok: c8Stop, detail: String(format: "止损位 %.2f · 目标 %.2f", stopLoss, tp1))
         ]
 
         let passed = checks.filter { $0.ok }.count
@@ -582,22 +604,28 @@ public enum SafeBuyResearchEngine {
         let canBuy: Bool
         let pauseReason: String
 
-        if !c7Fund {
+        if !c6Fund {
             rating = "C"; buyMode = "暂不符合"; canBuy = false
-            pauseReason = "存在重大基本面/规则风险：\(majorRiskNote)"
-        } else if !c5Pos {
+            pauseReason = "存在重大基本面/规则风险：\(majorRiskNote.isEmpty ? "ST/退市警示" : majorRiskNote)"
+        } else if !c7Data {
+            rating = "C"; buyMode = "暂不符合"; canBuy = false
+            pauseReason = "数据过期或证据不足，禁止进入安心买入"
+        } else if !c4Pos {
             rating = "B"; buyMode = "回踩确认买入"; canBuy = false
-            pauseReason = String(format: "买入位置偏高（MA20偏离%+.1f%%），严禁追买", biasMa20)
-        } else if passed >= 6 && rr >= 2.0 && c1Trend && c5Pos {
+            pauseReason = String(format: "买入位置偏高（MA20偏离%+.1f%%，当日%+.1f%%），严禁追买", biasMa20, pct)
+        } else if !c8Stop || !c5RR {
+            rating = "B"; buyMode = "暂不符合"; canBuy = false
+            pauseReason = "止损或风险收益比（\(String(format: "%.1f", rr)):1）未达标"
+        } else if passed == 8 && rr >= 2.2 && c1Quant && c2Pattern && c4Pos {
             rating = "S"
             buyMode = vr <= 1.1 ? "回踩确认买入" : "突破确认买入"
             canBuy = true; pauseReason = ""
-        } else if passed >= 5 && c5Pos {
+        } else if passed >= 7 && c1Quant && c2Pattern && c4Pos && c5RR {
             rating = "A"; buyMode = "趋势持有型"; canBuy = true; pauseReason = ""
-        } else if passed >= 4 {
-            rating = "B"; buyMode = "突破确认买入"; canBuy = false; pauseReason = "需等待价格或量价确认"
+        } else if passed >= 5 {
+            rating = "B"; buyMode = "突破确认买入"; canBuy = false; pauseReason = "交易条件未完全满足（仅通过 \(passed)/8 项）"
         } else {
-            rating = "C"; buyMode = "暂不符合"; canBuy = false; pauseReason = "多项健康检查未通过"
+            rating = "C"; buyMode = "暂不符合"; canBuy = false; pauseReason = "多项健康检查未通过（\(passed)/8）"
         }
 
         return SafeBuyAssessment(

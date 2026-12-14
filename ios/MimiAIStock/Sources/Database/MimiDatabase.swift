@@ -66,6 +66,7 @@ public final class MimiDatabase {
             try execRaw("PRAGMA foreign_keys=ON;")
             try execRaw(MimiSchema.sql)
             try migrateDualAccountColumns()
+            try migrateV3UpgradeColumns()
         }
     }
 
@@ -101,6 +102,38 @@ public final class MimiDatabase {
         try? execRaw("UPDATE positions SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
         try? execRaw("UPDATE trades SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
         try? execRaw("UPDATE account SET account_type='paper' WHERE account_type IS NULL OR account_type='';")
+    }
+
+    private func migrateV3UpgradeColumns() throws {
+        let migrations: [(table: String, column: String, def: String)] = [
+            ("user_watchlist", "categories_json", "TEXT DEFAULT '[\"普通自选\"]'"),
+            ("user_watchlist", "added_source", "TEXT DEFAULT '自选中心'"),
+            ("user_watchlist", "added_at", "TEXT DEFAULT ''"),
+            ("user_watchlist", "notes", "TEXT DEFAULT ''"),
+            ("user_watchlist", "last_quant_score", "REAL DEFAULT 0"),
+            ("stock_industry", "primary_industry", "TEXT DEFAULT ''"),
+            ("stock_industry", "secondary_industry", "TEXT DEFAULT ''"),
+            ("stock_industry", "concepts_json", "TEXT DEFAULT '[]'"),
+            ("stock_industry", "source", "TEXT DEFAULT ''"),
+            ("stock_industry", "updated_at", "TEXT DEFAULT ''")
+        ]
+        var backedUp = false
+        for (tbl, col, def) in migrations {
+            let cols = try query("PRAGMA table_info(\(tbl))").compactMap { $0["name"] as? String }
+            if !cols.contains(col) {
+                if !backedUp && path != ":memory:" {
+                    let hasExisting = ((try? query("SELECT 1 FROM user_watchlist LIMIT 1"))?.isEmpty == false)
+                        || ((try? query("SELECT 1 FROM stock_industry LIMIT 1"))?.isEmpty == false)
+                    if hasExisting {
+                        _ = try? backup(tag: "pre_v3_migration")
+                    }
+                    backedUp = true
+                }
+                try execRaw("ALTER TABLE \(tbl) ADD COLUMN \(col) \(def);")
+            }
+        }
+        try? execRaw("UPDATE user_watchlist SET added_at=created_at WHERE (added_at IS NULL OR added_at='') AND created_at IS NOT NULL;")
+        try? execRaw("UPDATE stock_industry SET primary_industry=industry WHERE (primary_industry IS NULL OR primary_industry='') AND industry IS NOT NULL;")
     }
 
     deinit {

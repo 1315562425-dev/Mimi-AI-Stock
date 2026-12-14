@@ -160,12 +160,23 @@ public final class JointResearchOrchestrator {
 
     public func researchStock(
         context ctx: JointResearchStockContext,
+        selectedModels: [AIModelKind]? = nil,
+        researchTopic: String = "全面联合投研",
         forceRefresh: Bool = false,
         midRunCheck: (() -> [AIModelKind])? = nil
     ) async -> JointResearchReport {
-        let enabledSnapshot = aiManager.enabledProvidersList()
+        let requested = selectedModels ?? aiManager.enabledProvidersList()
+        var unavailableModels: [String: String] = [:]
+        var enabledSnapshot: [AIModelKind] = []
+        for k in requested {
+            if aiManager.isProviderAvailable(k) {
+                if !enabledSnapshot.contains(k) { enabledSnapshot.append(k) }
+            } else {
+                unavailableModels[k.rawValue] = "\(k.displayName) 未配置 API Key 或未启用（不可用）"
+            }
+        }
 
-        // 0 个模型开启：不调用 AI，纯量化运行
+        // 0 个可用模型：不调用 AI，纯量化运行
         if enabledSnapshot.isEmpty {
             return makeQuantOnlyReport(ctx: ctx)
         }
@@ -264,7 +275,7 @@ public final class JointResearchOrchestrator {
             let only = activeModels[0]
             judgeModel = only
             let degradeTag = failed.isEmpty ? "" : "（由多模型降级，因 \(failed.keys.joined(separator: ",")) 失败）"
-            modeLabel = "单模型完整研究（\(only.displayName)）\(degradeTag)"
+            modeLabel = "单模型研究（\(only.displayName) · 非多模型交叉验证）\(degradeTag)"
             let r2Sys = "现在请切换为【独立反方审查员】，完成15项研究任务中的反方质疑与自我交叉审查，严格质疑第一轮结论中的盲点、追高风险、行业与公告风险，输出 JSON（含 bear_challenges 数组, major_risk_found 布尔, invalid_conditions 字符串）。"
             let r2Usr = "\(contextJSON)\n\n第一轮研究结论：\n\(String((round1[only]?.content ?? "").prefix(600)))"
             if let res = try? await aiManager.callSpecificProvider(only, systemPrompt: r2Sys, userPrompt: r2Usr, maxTokens: 1200, timeout: 30) {
@@ -308,6 +319,28 @@ public final class JointResearchOrchestrator {
                     .text(judgeModel.rawValue), .text(report.finalVerdict),
                     .int(Int64(totTokens)), .double(totCost), .text(str),
                     .text(ctx.dataSource), .text(ctx.dataTimestamp), .text(MimiDatabase.nowString())
+                ]
+            )
+            let rType = activeModels.count >= 2 ? "multi_model" : "single_model"
+            let modelsJSON = (try? JSONEncoder().encode(activeModels.map { $0.rawValue })).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            let versionsDict = Dictionary(uniqueKeysWithValues: activeModels.map { ($0.rawValue, round1[$0]?.usedModelId ?? cfg.modelId(for: $0)) })
+            let versionsJSON = (try? JSONSerialization.data(withJSONObject: versionsDict)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            var statusDict: [String: String] = [:]
+            for k in activeModels { statusDict[k.rawValue] = "成功" }
+            for (k, v) in failed { statusDict[k] = "失败：\(v)" }
+            for (k, v) in unavailableModels { statusDict[k] = v }
+            let statusJSON = (try? JSONSerialization.data(withJSONObject: statusDict)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            try? db.execute(
+                """
+                INSERT INTO ai_research_records(
+                    entry_point, code, name, research_type, topic, selected_models_json,
+                    model_versions_json, call_status_json, data_snapshot_json, content_json, conclusion, created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                params: [
+                    .text("联合投研"), .text(ctx.code), .text(ctx.name), .text(rType), .text(researchTopic),
+                    .text(modelsJSON), .text(versionsJSON), .text(statusJSON), .text(contextJSON),
+                    .text(str), .text(report.finalVerdict), .text(MimiDatabase.nowString())
                 ]
             )
         }

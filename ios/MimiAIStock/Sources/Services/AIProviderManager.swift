@@ -895,6 +895,11 @@ public final class AIProviderManager {
         return AIModelKind.allCases.filter { cfg.isEnabled($0) }
     }
 
+    public func isProviderAvailable(_ kind: AIModelKind) -> Bool {
+        let cfg = loadConfig()
+        return cfg.isEnabled(kind) && loadAPIKey(for: kind) != nil
+    }
+
     public func setProviderEnabled(_ kind: AIModelKind, enabled: Bool) {
         var cfg = loadConfig()
         cfg.enabledProviders[kind.rawValue] = enabled

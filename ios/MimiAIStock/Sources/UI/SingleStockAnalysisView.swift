@@ -6,6 +6,8 @@ struct SingleStockAnalysisView: View {
     @State private var initialCodeLoaded: Bool = false
     @State private var subPanel: Int = 0 // 0: 分析结果, 1: 自选股, 2: 历史分析
     @State private var alertMessage: String = ""
+    @State private var selectedTopic: SingleStockAnalysisTopic? = nil
+    @State private var specializedReport: JointResearchReport? = nil
 
     var initialCode: String? = nil
 
@@ -55,14 +57,14 @@ struct SingleStockAnalysisView: View {
                 Button {
                     Task {
                         subPanel = 0
-                        await vm.analyzeSingleStock(rawInput: queryText, runDeepSeek: true)
+                        await vm.analyzeSingleStock(rawInput: queryText, runDeepSeek: false)
                     }
                 } label: {
                     if vm.isAnalyzingSingleStock {
                         ProgressView().scaleEffect(0.8)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                     } else {
-                        Text("开始分析")
+                        Text("量化分析")
                             .font(.caption.bold())
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(MimiTheme.accentBlue)
@@ -81,7 +83,7 @@ struct SingleStockAnalysisView: View {
                             Button {
                                 queryText = m.code
                                 subPanel = 0
-                                Task { await vm.analyzeSingleStock(rawInput: m.code, runDeepSeek: true) }
+                                Task { await vm.analyzeSingleStock(rawInput: m.code, runDeepSeek: false) }
                             } label: {
                                 Text("\(m.name) \(m.code) · \(m.boardLabel)")
                                     .font(.caption2)
@@ -124,6 +126,7 @@ struct SingleStockAnalysisView: View {
     @ViewBuilder
     private func resultContent(_ r: SingleStockAnalysisResult) -> some View {
         conclusionCard(r)
+        specializedAITopicsCard(r)
         marketQuoteCard(r)
         quantScoreCard(r)
         buyPricePlanCard(r)
@@ -132,6 +135,61 @@ struct SingleStockAnalysisView: View {
         holdingLinkageCard(r)
         deepSeekAnalysisCard(r)
         watchlistAndAlertsCard(r)
+    }
+
+    private func specializedAITopicsCard(_ r: SingleStockAnalysisResult) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("专项 AI 研究（手动选模型启动，默认仅量化）")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                Spacer()
+                Text("10 项独立入口")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.accentBlue)
+            }
+            Text("点击任一专项按钮后选择 1 个或多个可用大模型启动；专项分析仅执行对应任务，区分客观事实、推测与模型观点。")
+                .font(.caption2)
+                .foregroundColor(MimiTheme.textMuted)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(SingleStockAnalysisTopic.allCases) { topic in
+                    Button {
+                        selectedTopic = topic
+                    } label: {
+                        Text(topic.rawValue)
+                            .font(.caption2.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 6)
+                            .background(MimiTheme.bgElevated)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(MimiTheme.border, lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .cardStyle()
+        .sheet(item: $selectedTopic) { topic in
+            ManualModelPickerSheet(
+                title: "\(r.code) \(r.name) · \(topic.rawValue)",
+                vm: vm,
+                onConfirm: { models in
+                    let rep = await vm.runManualJointResearch(
+                        code: r.code,
+                        name: r.name,
+                        topic: "\(topic.rawValue)：\(topic.promptFocus)",
+                        selectedModels: models,
+                        forceRefresh: true
+                    )
+                    specializedReport = rep
+                }
+            )
+        }
+        .sheet(item: $specializedReport) { rep in
+            JointResearchDetailSheet(report: rep)
+        }
     }
 
     private func conclusionCard(_ r: SingleStockAnalysisResult) -> some View {

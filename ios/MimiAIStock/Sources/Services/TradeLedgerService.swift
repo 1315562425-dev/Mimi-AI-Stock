@@ -113,6 +113,22 @@ public struct TradeLedgerRecord: Identifiable, Codable, Equatable {
     public let updatedAt: String
 }
 
+public enum THSCostMethod: String, Codable, CaseIterable, Equatable {
+    case movingAverage = "持仓成本(移动加权)"
+    case diluted = "摊薄成本(含已实现盈亏)"
+}
+
+public struct THSCalculationProfile: Codable, Equatable {
+    public var costMethod: THSCostMethod = .movingAverage
+    public var feeConfig: FeeConfig = FeeConfig()
+    public var note: String = "同花顺可配置口径（默认移动加权持仓成本 + 含卖出费用当日盈亏；需实盘对照测试验证）"
+
+    public init(costMethod: THSCostMethod = .movingAverage, feeConfig: FeeConfig = FeeConfig()) {
+        self.costMethod = costMethod
+        self.feeConfig = feeConfig
+    }
+}
+
 public struct LedgerPosition: Identifiable, Equatable {
     public var id: String { code }
     public let code: String
@@ -120,6 +136,9 @@ public struct LedgerPosition: Identifiable, Equatable {
     public let qty: Int
     public let availQty: Int
     public let costPrice: Double
+    public let dilutedCostPrice: Double
+    public let buyAmount: Double
+    public let sellAmount: Double
     public let lastPrice: Double
     public let marketValue: Double
     public let floatingPnl: Double
@@ -132,6 +151,36 @@ public struct LedgerPosition: Identifiable, Equatable {
     public let buyDate: String
     public let buyReason: String
     public let riskHint: String
+
+    public init(
+        code: String, name: String, qty: Int, availQty: Int,
+        costPrice: Double, dilutedCostPrice: Double? = nil,
+        buyAmount: Double = 0, sellAmount: Double = 0,
+        lastPrice: Double, marketValue: Double, floatingPnl: Double, floatingPnlPct: Double,
+        todayChangePct: Double, weightPct: Double, stopLoss: Double, takeProfit: Double,
+        holdDays: Int, buyDate: String, buyReason: String, riskHint: String
+    ) {
+        self.code = code
+        self.name = name
+        self.qty = qty
+        self.availQty = availQty
+        self.costPrice = costPrice
+        self.dilutedCostPrice = dilutedCostPrice ?? costPrice
+        self.buyAmount = buyAmount
+        self.sellAmount = sellAmount
+        self.lastPrice = lastPrice
+        self.marketValue = marketValue
+        self.floatingPnl = floatingPnl
+        self.floatingPnlPct = floatingPnlPct
+        self.todayChangePct = todayChangePct
+        self.weightPct = weightPct
+        self.stopLoss = stopLoss
+        self.takeProfit = takeProfit
+        self.holdDays = holdDays
+        self.buyDate = buyDate
+        self.buyReason = buyReason
+        self.riskHint = riskHint
+    }
 }
 
 public struct LedgerEquityPoint: Identifiable, Equatable {
@@ -719,6 +768,8 @@ public final class TradeLedgerService {
         var name: String
         var qty: Int = 0
         var costTotal: Decimal = 0
+        var totalBuyAmt: Decimal = 0
+        var totalSellNet: Decimal = 0
         var buyLots: [(date: String, qty: Int)] = []
         var firstBuyDate: String = ""
         var stopLoss: Double = 0
@@ -976,6 +1027,7 @@ public final class TradeLedgerService {
             if st.firstBuyDate.isEmpty || op.entryDate < st.firstBuyDate { st.firstBuyDate = op.entryDate }
             st.qty += op.qty
             st.costTotal = round2(st.costTotal + costTot)
+            st.totalBuyAmt = round2(st.totalBuyAmt + costTot)
             st.buyLots.append((op.entryDate, op.qty))
             if op.stopLoss > 0 { st.stopLoss = op.stopLoss }
             if op.takeProfit > 0 { st.takeProfit = op.takeProfit }
@@ -1012,6 +1064,7 @@ public final class TradeLedgerService {
                 if st.firstBuyDate.isEmpty { st.firstBuyDate = rec.tradeDate }
                 st.qty += rec.qty
                 st.costTotal = round2(st.costTotal + totalCost)
+                st.totalBuyAmt = round2(st.totalBuyAmt + totalCost)
                 st.buyLots.append((rec.tradeDate, rec.qty))
                 if rec.stopLoss > 0 { st.stopLoss = rec.stopLoss }
                 if rec.takeProfit > 0 { st.takeProfit = rec.takeProfit }
@@ -1056,6 +1109,7 @@ public final class TradeLedgerService {
                 st.buyLots.removeAll { $0.qty <= 0 }
                 st.qty -= rec.qty
                 st.costTotal = round2(max(Decimal(0), st.costTotal - soldCostBasis))
+                st.totalSellNet = round2(st.totalSellNet + netProceeds)
                 st.lastPrice = rec.price
                 if st.qty == 0 {
                     let hd = daysBetween(st.firstBuyDate, rec.tradeDate)
@@ -1133,6 +1187,7 @@ public final class TradeLedgerService {
             let floatDec = round2(mvDec - st.costTotal)
             let floatPct = st.costTotal > 0 ? dbl(round2((floatDec / st.costTotal) * Decimal(100))) : 0.0
             let costUnit = st.qty > 0 ? dbl(round4(st.costTotal / Decimal(st.qty))) : 0.0
+            let dilutedUnit = st.qty > 0 ? dbl(round4((st.totalBuyAmt - st.totalSellNet) / Decimal(st.qty))) : 0.0
             let avail = st.buyLots.filter { $0.date < asOfDate }.reduce(0) { $0 + $1.qty }
             let weight = totalAssetsDec > 0 ? dbl(round2((mvDec / totalAssetsDec) * Decimal(100))) : 0.0
             let hd = max(0, daysBetween(st.firstBuyDate, asOfDate))
@@ -1148,7 +1203,9 @@ public final class TradeLedgerService {
             }
             positions.append(LedgerPosition(
                 code: st.code, name: st.name, qty: st.qty, availQty: avail,
-                costPrice: costUnit, lastPrice: curPrice, marketValue: dbl(mvDec),
+                costPrice: costUnit, dilutedCostPrice: dilutedUnit,
+                buyAmount: dbl(st.totalBuyAmt), sellAmount: dbl(st.totalSellNet),
+                lastPrice: curPrice, marketValue: dbl(mvDec),
                 floatingPnl: dbl(floatDec), floatingPnlPct: floatPct,
                 todayChangePct: pctChg, weightPct: weight,
                 stopLoss: st.stopLoss, takeProfit: st.takeProfit,

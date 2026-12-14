@@ -656,5 +656,92 @@ public enum MimiSchema {
         updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_opening_pos_v2_acct ON opening_positions_v2(account_type, is_deleted, code);
+
+    CREATE TABLE IF NOT EXISTS unified_stock_pool (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price REAL DEFAULT 0,
+        pct_chg REAL DEFAULT 0,
+        amount REAL DEFAULT 0,
+        turnover REAL,
+        quant_score REAL DEFAULT 0,
+        l5_score REAL DEFAULT 0,
+        score_dimensions_json TEXT DEFAULT '[]',
+        score_delta REAL,
+        weakest_dimension TEXT DEFAULT '',
+        strategy_signals_json TEXT DEFAULT '[]',
+        resonance_count INTEGER DEFAULT 0,
+        candidate_rank INTEGER DEFAULT 0,
+        pool_states_json TEXT DEFAULT '[]',
+        is_formal_pick INTEGER DEFAULT 0,
+        is_top5 INTEGER DEFAULT 0,
+        is_potential INTEGER DEFAULT 0,
+        safe_buy_rating TEXT DEFAULT '',
+        safe_buy_can_buy INTEGER DEFAULT 0,
+        risk_veto_reason TEXT DEFAULT '',
+        not_formal_reason TEXT DEFAULT '',
+        data_source TEXT DEFAULT '',
+        data_updated_at TEXT DEFAULT '',
+        data_status TEXT DEFAULT '',
+        is_data_expired INTEGER DEFAULT 0,
+        is_data_missing INTEGER DEFAULT 0,
+        sector TEXT DEFAULT '',
+        primary_industry TEXT DEFAULT '',
+        secondary_industry TEXT DEFAULT '',
+        concepts_json TEXT DEFAULT '[]',
+        sector_rank INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(trade_date, code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_pool_date ON unified_stock_pool(trade_date, candidate_rank);
+
+    CREATE TABLE IF NOT EXISTS ai_research_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entry_point TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        research_type TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        selected_models_json TEXT DEFAULT '[]',
+        model_versions_json TEXT DEFAULT '{}',
+        call_status_json TEXT DEFAULT '{}',
+        data_snapshot_json TEXT DEFAULT '{}',
+        content_json TEXT DEFAULT '{}',
+        conclusion TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_research_code ON ai_research_records(code, created_at);
+
+    CREATE TABLE IF NOT EXISTS strategy_weight_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        weights_json TEXT NOT NULL,
+        validation_note TEXT DEFAULT '',
+        oos_return_pct REAL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sector_heat_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        board_code TEXT DEFAULT '',
+        name TEXT NOT NULL,
+        pct_chg REAL DEFAULT 0,
+        amount REAL DEFAULT 0,
+        up_count INTEGER DEFAULT 0,
+        down_count INTEGER DEFAULT 0,
+        limit_up_count INTEGER DEFAULT 0,
+        sustained_strength REAL DEFAULT 0,
+        heat_delta REAL DEFAULT 0,
+        leader_code TEXT DEFAULT '',
+        leader_name TEXT DEFAULT '',
+        is_receding INTEGER DEFAULT 0,
+        data_source TEXT DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE(trade_date, kind, name)
+    );
     """
 }

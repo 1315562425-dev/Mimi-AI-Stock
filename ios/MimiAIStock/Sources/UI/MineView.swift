@@ -15,6 +15,28 @@ struct MineView: View {
                     // 10 大分组卡片网格（每组进入独立二级页面）
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         NavigationLink {
+                            WatchlistCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "自选股中心",
+                                subtitle: "\(vm.watchlistCenterItems.count) 只 · 5大分类",
+                                icon: "star.fill",
+                                tint: MimiTheme.warnAmber
+                            )
+                        }
+
+                        NavigationLink {
+                            RefreshCenterView(vm: vm)
+                        } label: {
+                            controlCard(
+                                title: "分类刷新中心",
+                                subtitle: "8类独立刷新/防重",
+                                icon: "arrow.clockwise.circle.fill",
+                                tint: MimiTheme.okGreen
+                            )
+                        }
+
+                        NavigationLink {
                             AIModelCenterView(vm: vm)
                         } label: {
                             controlCard(

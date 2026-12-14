@@ -133,22 +133,28 @@ private struct HomeView: View {
                                 .foregroundColor(auto.isOffline ? MimiTheme.warnAmber : MimiTheme.textMuted)
                         }
                         Spacer()
-                        Button {
-                            Task { await vm.manualRefreshMarket() }
+                        NavigationLink {
+                            WatchlistCenterView(vm: vm)
                         } label: {
-                            if auto.isRefreshing {
-                                ProgressView().scaleEffect(0.85)
-                            } else {
-                                Label("刷新", systemImage: "arrow.clockwise")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(MimiTheme.accentBlue)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(8)
-                            }
+                            Label("自选", systemImage: "star.fill")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(MimiTheme.bgCard)
+                                .foregroundColor(MimiTheme.warnAmber)
+                                .cornerRadius(8)
                         }
-                        .disabled(auto.isRefreshing)
+                        NavigationLink {
+                            RefreshCenterView(vm: vm)
+                        } label: {
+                            Label("分类刷新", systemImage: "arrow.clockwise")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(MimiTheme.accentBlue)
+                                .foregroundColor(.white)
+                                .cornerRadius(8)
+                        }
                     }
                     .padding(.horizontal, 2)
 
@@ -216,6 +222,43 @@ private struct HomeView: View {
                                 .font(.caption2).foregroundColor(MimiTheme.textMuted)
                             if let adv = env.dynamicRiskAdvices.first {
                                 Text(adv).font(.caption2).foregroundColor(.white)
+                            }
+                        }
+
+                        if let sd = vm.sentimentDetail {
+                            Divider().background(MimiTheme.border)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("市场情绪：\(sd.phase.rawValue)")
+                                        .font(.caption.bold())
+                                        .foregroundColor(MimiTheme.accentBlue)
+                                    Spacer()
+                                    Text("来源：\(sd.meta.source) · \(sd.meta.statTime)")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(MimiTheme.textMuted)
+                                }
+                                Text("涨 \(sd.upCount.map { "\($0)" } ?? "缺失") / 跌 \(sd.downCount.map { "\($0)" } ?? "缺失") / 平 \(sd.flatCount.map { "\($0)" } ?? "缺失") · 涨停 \(sd.limitUpCount.map { "\($0)" } ?? "缺失") / 跌停 \(sd.limitDownCount.map { "\($0)" } ?? "缺失")")
+                                    .font(.caption2.monospacedDigit()).foregroundColor(.white)
+                                Text("赚钱效应 \(sd.profitEffectPct.map { String(format: "%.1f%%", $0) } ?? "缺失") · 亏钱效应 \(sd.lossEffectPct.map { String(format: "%.1f%%", $0) } ?? "缺失") · 成交额 \(sd.totalTurnoverYi.map { String(format: "%.0f亿", $0) } ?? "缺失")(\(sd.turnoverChangePct.map { String(format: "%+.1f%%", $0) } ?? "无前值"))")
+                                    .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                                Text("连板 \(sd.consecutiveBoardCount.map { "\($0)" } ?? "未接入") · 最高连板 \(sd.maxConsecutiveHeight.map { "\($0)" } ?? "未接入") · 炸板 \(sd.brokenBoardCount.map { "\($0)" } ?? "未接入")(\(sd.brokenBoardRatePct.map { String(format: "%.1f%%", $0) } ?? "未接入"))")
+                                    .font(.caption2).foregroundColor(sd.boardFeedMeta.isValid ? .white : MimiTheme.warnAmber)
+                                if !sd.hotSectors.isEmpty || !sd.recedingSectors.isEmpty {
+                                    Text("热点：\(sd.hotSectors.joined(separator: "、")) · 退潮：\(sd.recedingSectors.isEmpty ? "无" : sd.recedingSectors.joined(separator: "、"))")
+                                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                                }
+                            }
+                        }
+
+                        if !vm.industryHeat.isEmpty || !vm.conceptHeat.isEmpty {
+                            Divider().background(MimiTheme.border)
+                            HStack {
+                                Text("行业TOP3：\(vm.industryHeat.prefix(3).map { String(format: "%@(%+.1f%%)", $0.name, $0.pctChg) }.joined(separator: " "))")
+                                    .font(.caption2).foregroundColor(MimiTheme.okGreen)
+                            }
+                            if !vm.conceptHeat.isEmpty {
+                                Text("概念TOP3：\(vm.conceptHeat.prefix(3).map { String(format: "%@(%+.1f%%)", $0.name, $0.pctChg) }.joined(separator: " "))")
+                                    .font(.caption2).foregroundColor(MimiTheme.accentBlue)
                             }
                         }
 

@@ -107,10 +107,10 @@ public struct DeepSeekStockAnalysis: Codable, Equatable {
 }
 
 public struct DeepSeekBudgetConfig: Codable, Equatable {
-    public var model: String = DeepSeekModelOption.flash.rawValue
+    public var model: String = DeepSeekModelOption.pro.rawValue
     public var dailyCallLimit: Int = 15
     public var dailyTokenLimit: Int = 50_000
-    public var autoAnalyzeFormalPicks: Bool = true
+    public var autoAnalyzeFormalPicks: Bool = false
 }
 
 public struct DeepSeekDailyUsage: Codable, Equatable {

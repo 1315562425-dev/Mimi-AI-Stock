@@ -200,4 +200,79 @@ public enum StockScorer {
             scoreDisclaimer: "评分仅代表量价趋势综合质量，不代表上涨概率"
         )
     }
+
+    /// 8维度可解释量化评分明细（初始权重：15+15+15+15+10+10+10+10=100）
+    public static func buildDetailedReport(
+        detail: StockScoreDetail,
+        hasFundFlowData: Bool,
+        isDataExpired: Bool,
+        barsCount: Int,
+        previousScore: Double? = nil,
+        hardVetoReasons: [String] = []
+    ) -> QuantScoreReport {
+        let sub = detail.subScores
+        // 按比例映射到 8 维度标准满分，严禁在资金数据缺失时编造资金分
+        let trend15 = min(15.0, max(0.0, sub.trend / 35.0 * 15.0))
+        let vol15 = min(15.0, max(0.0, sub.volAmt / 25.0 * 15.0))
+        let pattern15 = min(15.0, max(0.0, sub.pattern / 25.0 * 15.0))
+        let sector15 = min(15.0, max(0.0, sub.sector / 10.0 * 15.0))
+        let momentum10 = min(10.0, max(0.0, (sub.trend * 0.4 + sub.volAmt * 0.4) / 24.0 * 10.0))
+        let fund10 = hasFundFlowData ? min(10.0, max(0.0, sub.fundFlow / 10.0 * 10.0)) : 0.0
+        let entry10 = detail.hasSignal ? min(10.0, max(0.0, 10.0 - sub.riskDeduct * 0.5)) : 3.0
+        let data10: Double = isDataExpired ? 3.0 : (barsCount >= 60 ? 10.0 : (barsCount >= 25 ? 7.0 : 2.0))
+
+        let dims: [QuantDimensionScore] = [
+            QuantDimensionScore(
+                name: "趋势结构", score: trend15, maxScore: 15,
+                basis: "均线排列与趋势方向",
+                deductions: trend15 < 10 ? ["均线支撑或趋势强度不足"] : []
+            ),
+            QuantDimensionScore(
+                name: "量价配合", score: vol15, maxScore: 15,
+                basis: "成交额与量比协同",
+                deductions: vol15 < 10 ? ["量能放大不足或放量滞涨"] : []
+            ),
+            QuantDimensionScore(
+                name: "技术形态", score: pattern15, maxScore: 15,
+                basis: "突破/回踩/形态完整度",
+                deductions: pattern15 < 10 ? ["形态突破尚未完全确认"] : []
+            ),
+            QuantDimensionScore(
+                name: "板块强度", score: sector15, maxScore: 15,
+                basis: "所属行业或概念热度排名",
+                deductions: sub.sector <= 0 ? ["所属板块未进入热点前列"] : [],
+                missingData: sub.sector <= 0 ? ["板块映射或热度排名偏弱/未映射"] : []
+            ),
+            QuantDimensionScore(
+                name: "短线动能", score: momentum10, maxScore: 10,
+                basis: "近期动量与换手活跃度",
+                deductions: momentum10 < 6 ? ["短线动能偏弱"] : []
+            ),
+            QuantDimensionScore(
+                name: "资金数据", score: fund10, maxScore: 10,
+                basis: hasFundFlowData ? "主力净流入与大单占比" : "未接入实时资金流向数据源",
+                deductions: [],
+                missingData: hasFundFlowData ? [] : ["资金流向数据未接入（不编造资金分）"]
+            ),
+            QuantDimensionScore(
+                name: "买点质量", score: entry10, maxScore: 10,
+                basis: detail.hasSignal ? "满足策略买点与风控条件" : "尚未触发有效买点信号",
+                deductions: detail.riskHints
+            ),
+            QuantDimensionScore(
+                name: "数据质量", score: data10, maxScore: 10,
+                basis: isDataExpired ? "行情数据已过期" : "日线样本 \(barsCount) 日",
+                deductions: isDataExpired ? ["行情时效性不足"] : (barsCount < 60 ? ["历史K线不足60日"] : []),
+                missingData: barsCount < 25 ? ["历史K线不足25日"] : []
+            )
+        ]
+
+        return QuantScoreReport(
+            totalScore: detail.score,
+            dimensions: dims,
+            previousScore: previousScore,
+            riskDeduction: sub.riskDeduct,
+            hardVetoReasons: hardVetoReasons
+        )
+    }
 }

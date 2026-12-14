@@ -155,6 +155,11 @@ public struct FullScreenOutcome {
     public var funnelSummary: FunnelSummary? = nil
     public var marketEnvV2: MarketEnvV2Result? = nil
     public var stockV2Metrics: [String: StockV2Metrics] = [:]
+    public var unifiedEntities: [UnifiedStockEntity] = []
+    public var l5Traces: [L5TraceResult] = []
+    public var sentimentDetail: MarketSentimentDetail? = nil
+    public var industryHeat: [SectorHeatItem] = []
+    public var conceptHeat: [SectorHeatItem] = []
 }
 
 /// 全市场两阶段选股 + 板块热点 + 自动驾驶观察名单服务（对应 strategies/screener.py + sectors.py）
@@ -176,9 +181,11 @@ public final class FullMarketScreenerService {
         let idxRes = await repo.indexSpot(ttl: 20)
         let regime = AutopilotEngine.assessMarket(indices: idxRes.items)
 
-        // 2. 获取行业板块并评分落库 sector_rank
+        // 2. 获取行业与概念板块并评分落库 sector_rank
         let secRes = await repo.provider.sectorList(kind: "industry", isTradingDay: isTD)
         let scoredSectors = secRes.ok ? SectorScoring.score(sectors: secRes.items) : []
+        let conceptRes = await repo.provider.sectorList(kind: "concept", isTradingDay: isTD)
+        let scoredConcepts = conceptRes.ok ? SectorScoring.score(sectors: conceptRes.items) : []
         var hotRankMap: [String: Int] = [:]
         if !scoredSectors.isEmpty {
             let nowStr = MimiDatabase.nowString()
@@ -338,6 +345,21 @@ public final class FullMarketScreenerService {
         var signalSaveItems: [(code: String, name: String, price: Double, stopLoss: Double, takeProfit: Double, hits: [StrategyHit])] = []
         var hotPctMap: [String: Double] = [:]
         for s in scoredSectors { hotPctMap[s.name] = s.pctChg }
+        let isDataExpired = spotRes.statusLabel.contains("过期") || spotRes.statusLabel.contains("陈旧")
+
+        var prevScores: [String: Double] = [:]
+        if let prevRows = try? db.query("SELECT code, quant_score FROM unified_stock_pool WHERE trade_date < ? ORDER BY trade_date DESC", params: [.text(actualDate)]) {
+            for r in prevRows {
+                if let c = r["code"] as? String, let qs = r["quant_score"] as? Double, prevScores[c] == nil {
+                    prevScores[c] = qs
+                }
+            }
+        }
+
+        var safeBuyByCode: [String: SafeBuyAssessment] = [:]
+        var potentialCodes: Set<String> = []
+        var industryByCode: [String: IndustryMappingInfo] = [:]
+        var quantReportsByCode: [String: QuantScoreReport] = [:]
 
         for c in selResult.candidates {
             guard let bars = barsByCode[c.code],
@@ -354,16 +376,44 @@ public final class FullMarketScreenerService {
             let rs20 = lastInd.ret20 ?? 0.0
             expScores[c.code] = ExperimentalScorerV2.score(indicatorBar: lastInd, sectorRank: sr, rs20d: rs20)
 
-            if let pot = PotentialPoolEngine.evaluate(indicatorBar: lastInd, code: c.code, name: c.name, sectorRank: sr, rs20d: rs20) {
+            if let pot = PotentialPoolEngine.evaluate(
+                indicatorBar: lastInd, code: c.code, name: c.name, sectorRank: sr, rs20d: rs20,
+                quantScore: c.scoreDetail.score, hasValidStrategySignal: !hits.isEmpty,
+                sectorPct: sp, previousScore: prevScores[c.code], isDataExpired: isDataExpired
+            ), pot.stage != .invalidated, pot.stage != .chasingRisk {
                 potentialList.append(pot)
+                potentialCodes.insert(c.code)
             }
             let isDelist = c.name.contains("退")
             let sb = SafeBuyResearchEngine.assess(
                 code: c.code, name: c.name, indicatorBar: lastInd, tradePlan: c.tradePlan,
                 sectorRank: sr, rsDiffPct: rs20, hasMajorRisk: isDelist,
-                majorRiskNote: isDelist ? "存在退市风险警示" : ""
+                majorRiskNote: isDelist ? "存在退市风险警示" : "",
+                quantScore: c.scoreDetail.score, sectorPct: sp,
+                isDataExpired: isDataExpired, isDataMissing: c.close <= 0, barsCount: bars.count
             )
             safeBuyList.append(sb)
+            safeBuyByCode[c.code] = sb
+
+            quantReportsByCode[c.code] = StockScorer.buildDetailedReport(
+                detail: c.scoreDetail,
+                hasFundFlowData: false,
+                isDataExpired: isDataExpired,
+                barsCount: bars.count,
+                previousScore: prevScores[c.code]
+            )
+            if !c.sector.isEmpty {
+                industryByCode[c.code] = IndustryMappingInfo(
+                    primaryIndustry: c.sector,
+                    secondaryIndustry: "",
+                    concepts: [],
+                    linkedHotSectors: hotRankMap[c.sector] != nil ? [c.sector] : [],
+                    intraSectorRank: hotRankMap[c.sector],
+                    source: "stock_industry",
+                    updatedAt: spotRes.fetchedAt,
+                    isAvailable: true
+                )
+            }
 
             let pct10: Double? = bars.count > 10 && bars[bars.count - 11].close > 0
                 ? ((bars.last!.close / bars[bars.count - 11].close - 1.0) * 10000.0).rounded() / 100.0
@@ -392,11 +442,32 @@ public final class FullMarketScreenerService {
         _ = SixStrategyEngine.saveSignals(db: db, tradeDate: actualDate, items: signalSaveItems, marketRegime: marketEnvV2.regimeLabel)
         PotentialPoolEngine.savePool(db: db, tradeDate: actualDate, items: potentialList)
         SafeBuyResearchEngine.saveAssessments(db: db, tradeDate: actualDate, list: safeBuyList)
+
+        let unifiedEntities = UnifiedStockDataCenter.build(
+            tradeDate: actualDate,
+            candidates: selResult.candidates,
+            strategyHitsByCode: strategyHitsByCode,
+            safeBuyByCode: safeBuyByCode,
+            potentialCodes: potentialCodes,
+            industryByCode: industryByCode,
+            hotRankMap: hotRankMap,
+            previousScores: prevScores,
+            dataSource: spotRes.source,
+            dataUpdatedAt: spotRes.fetchedAt,
+            dataStatus: spotRes.statusLabel,
+            isDataExpired: isDataExpired,
+            quantReportsByCode: quantReportsByCode
+        )
+        UnifiedStockDataCenter.save(db: db, tradeDate: actualDate, entities: unifiedEntities)
+        let l5Traces = UnifiedStockDataCenter.traceL5Stocks(entities: unifiedEntities)
+        let unifiedFormalCodes = Set(unifiedEntities.filter { $0.isFormalPick }.map { $0.code })
+        let unifiedFormalCands = selResult.candidates.filter { unifiedFormalCodes.contains($0.code) }
+
         let top5Cands = Array(selResult.candidates.prefix(5))
         let funnelSummary = FiveLayerFunnel.record(
             db: db, tradeDate: actualDate, totalMarket: scanned,
             screenedCandidates: selResult.candidates, strategyHitsByCode: strategyHitsByCode,
-            top5: top5Cands, formalPicks: selResult.finalPicks
+            top5: top5Cands, formalPicks: unifiedFormalCands
         )
         let covReport = ScanCoverageReport(
             tradeDate: actualDate, totalMarketCount: scanned,
@@ -440,7 +511,28 @@ public final class FullMarketScreenerService {
             regime: regime,
             dataStatus: spotRes.statusLabel
         )
-        let formalCount = watchlist.filter { $0.score >= 80.0 }.count
+        let formalCount = unifiedFormalCands.count
+        let prevTurnoverStr = try? db.getKV("prev_market_turnover_yi")
+        let prevTurnover = prevTurnoverStr.flatMap { Double($0) }
+        let sentimentDetail = MarketSentimentEngine.compute(
+            quotes: spotRes.items,
+            prevTotalTurnoverYi: prevTurnover,
+            industrySectors: scoredSectors,
+            conceptSectors: scoredConcepts,
+            source: spotRes.source,
+            statTime: spotRes.fetchedAt
+        )
+        if let totYi = sentimentDetail.totalTurnoverYi, totYi > 0 {
+            try? db.setKV("prev_market_turnover_yi", value: String(format: "%.2f", totYi))
+        }
+        let industryHeat = MarketSentimentEngine.buildSectorHeat(
+            kind: "industry", sectors: scoredSectors, quotes: spotRes.items,
+            source: secRes.source, updatedAt: secRes.fetchedAt
+        )
+        let conceptHeat = MarketSentimentEngine.buildSectorHeat(
+            kind: "concept", sectors: scoredConcepts, quotes: spotRes.items,
+            source: conceptRes.source, updatedAt: conceptRes.fetchedAt
+        )
         let diag = ScoringDiagnosticsSummary.build(
             scannedCount: scanned,
             stage1Count: stage1.count,
@@ -455,7 +547,7 @@ public final class FullMarketScreenerService {
         return FullScreenOutcome(
             tradeDate: actualDate,
             candidates: selResult.candidates,
-            finalPicks: selResult.finalPicks,
+            finalPicks: unifiedFormalCands,
             hotSectors: scoredSectors,
             regime: regime,
             watchlist: watchlist,
@@ -473,7 +565,12 @@ public final class FullMarketScreenerService {
             safeBuyAssessments: safeBuyList,
             funnelSummary: funnelSummary,
             marketEnvV2: marketEnvV2,
-            stockV2Metrics: v2MetricsMap
+            stockV2Metrics: v2MetricsMap,
+            unifiedEntities: unifiedEntities,
+            l5Traces: l5Traces,
+            sentimentDetail: sentimentDetail,
+            industryHeat: industryHeat,
+            conceptHeat: conceptHeat
         )
     }
 }
