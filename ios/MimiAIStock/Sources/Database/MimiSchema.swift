@@ -10,12 +10,13 @@ public enum MimiSchema {
         "stock_industry", "stock_list", "strategy_versions", "trade_calendar", "trades",
         "user_holdings", "user_trade_actions",
         "price_alerts", "price_alert_history", "experimental_strategies",
-        "holding_diagnosis_history"
+        "holding_diagnosis_history", "user_watchlist", "stock_analysis_history"
     ]
 
     public static let expectedIndexes: [String] = [
         "idx_bars_code", "idx_intra_date", "idx_orders_status",
-        "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid"
+        "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid",
+        "idx_stock_analysis_code"
     ]
 
     public static let sql: String = """
