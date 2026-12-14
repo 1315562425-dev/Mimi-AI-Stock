@@ -1044,7 +1044,7 @@ final class AppViewModel: ObservableObject {
             arenaStats = arenaService.buildArenaComparison()
             arenaPredictions = arenaService.listPredictions(limit: 40)
         }
-        let usage = aiManager?.totalUsageToday() ?? (0, 0)
+        let usage: (calls: Int, tokens: Int) = aiManager?.totalUsageToday() ?? (0, 0)
         let cfg = aiManager?.loadConfig() ?? MultiAIConfig()
         butlerRiskAlerts = SmartTradingButlerService.evaluateProactiveRiskWarnings(
             paperSummary: paperSummary,
@@ -1116,7 +1116,7 @@ final class AppViewModel: ObservableObject {
 
     func runPostCloseButlerWorkflow() async {
         postCloseStatusText = "1/4 正在刷新指数与市场环境..."
-        await automation?.refreshIndices(force: true)
+        await automation?.refreshNow(force: true)
         postCloseStatusText = "2/4 正在全市场扫描并执行 Top5 自动 AI 分析..."
         await runFullScreener()
         postCloseStatusText = "3/4 正在检查持仓风险与生成每日复盘..."
