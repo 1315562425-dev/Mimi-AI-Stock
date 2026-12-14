@@ -87,6 +87,7 @@ final class MimiQuantV2AndJointResearchTests: XCTestCase {
         let pot = PotentialPoolEngine.evaluate(indicatorBar: ind, code: "000001", name: "平安银行", sectorRank: 4, rs20d: 3.0)
         if let pot {
             XCTAssertEqual(pot.note, "潜力观察不等于买入信号")
+            XCTAssertTrue([PotentialStage.latentWatch, .waitConfirm, .breakoutConfirmed, .chasingRisk, .invalidated].contains(pot.stage))
             PotentialPoolEngine.savePool(db: db, tradeDate: "2026-12-14", items: [pot])
         }
 

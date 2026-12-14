@@ -168,6 +168,7 @@ public final class FullMarketScreenerService {
     }
 
     public func runFullScan(progress: ((Int, Int, String) -> Void)? = nil) async -> FullScreenOutcome {
+        let scanStartTime = Date()
         let td = repo.lastCompletedTradingDay()
         let isTD = repo.isTradingDay()
 
@@ -403,7 +404,8 @@ public final class FullMarketScreenerService {
             failedCount: failedDataCount, delayedCount: delayedCnt,
             missingDataCount: missingSpotCnt + failedDataCount,
             filteredCount: filteredOutCount, finalCandidateCount: selResult.candidates.count,
-            dataSource: spotRes.source, dataStatus: spotRes.statusLabel, updatedAt: spotRes.fetchedAt
+            dataSource: spotRes.source, dataStatus: spotRes.statusLabel, updatedAt: spotRes.fetchedAt,
+            scanDurationSec: (Date().timeIntervalSince(scanStartTime) * 10.0).rounded() / 10.0
         )
 
         // 落库 candidates 表

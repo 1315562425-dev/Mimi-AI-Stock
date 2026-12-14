@@ -161,7 +161,7 @@ struct ScanCoverageAndFunnelView: View {
                         metricCell("最终候选数量", "\(cov.finalCandidateCount) 只")
                         metricCell("行情来源", cov.dataSource)
                     }
-                    Text("更新时间：\(cov.updatedAt)")
+                    Text("更新时间：\(cov.updatedAt) · 耗时 \(String(format: "%.1f", cov.scanDurationSec)) 秒")
                         .font(.caption2)
                         .foregroundColor(MimiTheme.textMuted)
                 }
@@ -406,6 +406,12 @@ struct PotentialPoolV2View: View {
                             Text("\(p.code) \(p.name)")
                                 .font(.subheadline.bold())
                                 .foregroundColor(.white)
+                            Text(p.stage.rawValue)
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(MimiTheme.accentBlue.opacity(0.2))
+                                .foregroundColor(MimiTheme.accentBlue)
+                                .cornerRadius(4)
                             Spacer()
                             Text(String(format: "%.2f (%+.2f%%)", p.price, p.pctChg))
                                 .font(.caption.bold().monospacedDigit())

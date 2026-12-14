@@ -14,6 +14,7 @@ public struct ScanCoverageReport: Codable, Equatable {
     public let dataSource: String
     public let dataStatus: String
     public let updatedAt: String
+    public let scanDurationSec: Double
 
     public init(
         tradeDate: String,
@@ -26,7 +27,8 @@ public struct ScanCoverageReport: Codable, Equatable {
         finalCandidateCount: Int,
         dataSource: String,
         dataStatus: String,
-        updatedAt: String
+        updatedAt: String,
+        scanDurationSec: Double = 0.0
     ) {
         self.tradeDate = tradeDate
         self.totalMarketCount = totalMarketCount
@@ -39,6 +41,7 @@ public struct ScanCoverageReport: Codable, Equatable {
         self.dataSource = dataSource
         self.dataStatus = dataStatus
         self.updatedAt = updatedAt
+        self.scanDurationSec = scanDurationSec
     }
 }
 
@@ -374,12 +377,21 @@ public enum ExperimentalScorerV2 {
 
 // MARK: - 潜力股观察池（潜力观察 != 买入信号）
 
+public enum PotentialStage: String, Codable, Equatable {
+    case latentWatch = "潜伏观察"
+    case waitConfirm = "等待确认"
+    case breakoutConfirmed = "突破确认"
+    case chasingRisk = "追高风险"
+    case invalidated = "机会失效"
+}
+
 public struct PotentialStockItem: Codable, Equatable, Identifiable {
     public var id: String { code }
     public let code: String
     public let name: String
     public let price: Double
     public let pctChg: Double
+    public let stage: PotentialStage
     public let pattern: String
     public let potentialTrigger: String
     public let watchZone: String
@@ -441,11 +453,25 @@ public enum PotentialPoolEngine {
         let highZone = MarketRules.roundPrice(close * 1.01)
         let stopLine = MarketRules.roundPrice(ma20 * 0.97)
 
+        let stage: PotentialStage
+        if close < stopLine {
+            stage = .invalidated
+        } else if ma20 > 0 && (close / ma20 - 1.0) > 0.14 {
+            stage = .chasingRisk
+        } else if high20Prev > 0 && close > high20Prev && vr >= 1.2 {
+            stage = .breakoutConfirmed
+        } else if high20Prev > 0 && close >= high20Prev * 0.97 {
+            stage = .waitConfirm
+        } else {
+            stage = .latentWatch
+        }
+
         return PotentialStockItem(
             code: code,
             name: name,
             price: MarketRules.roundPrice(close),
             pctChg: (pct * 100.0).rounded() / 100.0,
+            stage: stage,
             pattern: signals.joined(separator: " + "),
             potentialTrigger: String(format: "放量站稳 %.2f 元上方或回踩 %.2f 企稳", triggerPrice, lowZone),
             watchZone: String(format: "%.2f ~ %.2f", lowZone, highZone),
