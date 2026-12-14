@@ -465,7 +465,7 @@ public final class DeepSeekService {
         public let newsNotice: String
         public let modelName: String
         public let analyzedAt: String
-        public let origin: DeepSeekOrigin
+        public let origin: AnalysisOrigin
         public let errorMessage: String
     }
 
@@ -503,7 +503,7 @@ public final class DeepSeekService {
                 newsNotice: cached.newsNotice,
                 modelName: cached.modelName,
                 analyzedAt: cached.analyzedAt,
-                origin: .cached,
+                origin: .deepseekCached,
                 errorMessage: ""
             )
         }
@@ -522,7 +522,7 @@ public final class DeepSeekService {
                 newsNotice: "未获取到可靠新闻/公告信息，未将未经核验新闻纳入分析。",
                 modelName: "本地规则引擎",
                 analyzedAt: MimiDatabase.nowString(),
-                origin: .localRuleFallback,
+                origin: .localRule,
                 errorMessage: err
             )
         }
@@ -570,19 +570,29 @@ public final class DeepSeekService {
                 apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt
             )
             recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
-            let cleaned = Self.stripCodeFences(content)
+            var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
+                cleaned = String(cleaned[s...e])
+            }
             guard let data = cleaned.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return fallbackReport("DeepSeek 返回非有效 JSON")
             }
+            let cLogic = (obj["core_logic"] as? String) ?? ""
+            let pExpl = (obj["pattern_explanation"] as? String) ?? ""
+            let secEnv = (obj["sector_market_env"] as? String) ?? ""
+            let cats = (obj["catalysts"] as? String) ?? "未获取到可靠新闻信息"
+            let mRisks = (obj["main_risks"] as? String) ?? ""
+            let stSuit = (obj["short_term_suitability"] as? String) ?? ""
+            let fOp = (obj["final_opinion"] as? String) ?? ""
             let report = SingleStockAIReport(
-                coreLogic: (obj["core_logic"] as? String) ?? "",
-                patternExplanation: (obj["pattern_explanation"] as? String) ?? "",
-                sectorMarketEnv: (obj["sector_market_env"] as? String) ?? "",
-                catalysts: (obj["catalysts"] as? String) ?? "未获取到可靠新闻信息",
-                mainRisks: (obj["main_risks"] as? String) ?? "",
-                shortTermSuitability: (obj["short_term_suitability"] as? String) ?? "",
-                finalOpinion: (obj["final_opinion"] as? String) ?? "",
+                coreLogic: cLogic,
+                patternExplanation: pExpl,
+                sectorMarketEnv: secEnv,
+                catalysts: cats,
+                mainRisks: mRisks,
+                shortTermSuitability: stSuit,
+                finalOpinion: fOp,
                 newsNotice: "未获取到可靠新闻/公告信息，以上分析仅基于实时行情与量化模型。",
                 modelName: cfg.model,
                 analyzedAt: MimiDatabase.nowString(),

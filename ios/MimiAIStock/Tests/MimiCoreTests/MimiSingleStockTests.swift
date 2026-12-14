@@ -77,7 +77,9 @@ final class MimiSingleStockTests: XCTestCase {
         )
         let paperSum = PaperAccountSummary(
             initialCapital: 10000, cash: 10000, frozen: 0, marketValue: 0,
-            totalAssets: 10000, realizedPnl: 0, floatingPnl: 0, totalReturnPct: 0, openCount: 0
+            total: 10000, floatingPnl: 0, realizedPnl: 0, cumReturnPct: 0,
+            drawdownPct: 0, maxDrawdownPct: 0, positionCount: 0, tradeCount: 0,
+            winRatePct: 0, profitFactor: 0
         )
 
         // Unconfigured live capital -> liveSizing must be nil (no fabricated funds)
@@ -119,7 +121,7 @@ final class MimiSingleStockTests: XCTestCase {
             entryLow: 198, entryHigh: 204, stopLoss: 190, takeProfit1: 220,
             conclusion: "不建议买入", marketAdvice: "震荡", reasons: ["站稳20日均线"], riskHints: ["未达80分"]
         )
-        XCTAssertEqual(report.origin, .localRuleFallback)
+        XCTAssertEqual(report.origin, .localRule)
         XCTAssertTrue(report.newsNotice.contains("未获取到可靠新闻"))
 
         let analyzer = SingleStockAnalyzerService(db: db)

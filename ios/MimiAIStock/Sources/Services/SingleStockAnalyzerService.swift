@@ -222,7 +222,7 @@ public final class SingleStockAnalyzerService {
                 scoreDisclaimer: "评分仅代表量价趋势综合质量，不代表上涨概率"
             )
             let emptyPaper = AccountPositionSizing(
-                accountLabel: "模拟账户", totalEquity: paperSummary?.totalAssets ?? 10000.0,
+                accountLabel: "模拟账户", totalEquity: paperSummary?.total ?? 10000.0,
                 availCash: paperSummary?.cash ?? 10000.0, suggestedQty: 0,
                 estimatedAmount: 0, estimatedFees: 0, maxLossOnStop: 0, accountRatioPct: 0,
                 canBuy100Shares: false, blockReason: isSuspended ? "股票停牌" : "行情或K线数据不足"
@@ -252,7 +252,7 @@ public final class SingleStockAnalyzerService {
         let scoreDetail = StockScorer.score(indicatorBar: lastInd, minScore: 80.0)
         let passes80 = scoreDetail.score >= 80.0
 
-        let pTotal = paperSummary?.totalAssets ?? 10000.0
+        let pTotal = paperSummary?.total ?? 10000.0
         let pCash = paperSummary?.cash ?? 10000.0
         let plan = TradePlanner.buildPlan(indicatorBar: lastInd, totalEquity: pTotal, availCash: pCash)
 
