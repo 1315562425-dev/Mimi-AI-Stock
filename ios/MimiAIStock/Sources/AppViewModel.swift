@@ -1333,7 +1333,7 @@ final class AppViewModel: ObservableObject {
                 stopLoss: stopLoss, takeProfit: takeProfit,
                 quotes: currentLedgerQuotesMap(), asOfDate: todayString
             )
-            if record.accountType == .paper { paperLedgerOutcome = res.outcome } else { liveLedgerOutcome = res.outcome }
+            if accountType == .paper { paperLedgerOutcome = res.outcome } else { liveLedgerOutcome = res.outcome }
             ledgerActionMessage = "\(accountType.displayName)：已记录 \(side.displayName) \(code) \(qty) 股 @ \(String(format: "%.2f", price))"
             return true
         } catch {
