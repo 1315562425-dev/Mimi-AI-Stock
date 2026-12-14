@@ -302,7 +302,7 @@ public final class JointResearchOrchestrator {
                     verdict, total_tokens, total_cost_usd, report_json, data_source, data_timestamp, created_at
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                [
+                params: [
                     .text(ctx.tradeDate), .text(ctx.code), .text(ctx.name), .text(modeLabel),
                     .text(activeModels.map { $0.rawValue }.joined(separator: ",")),
                     .text(judgeModel.rawValue), .text(report.finalVerdict),

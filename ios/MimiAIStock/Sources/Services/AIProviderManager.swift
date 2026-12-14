@@ -904,7 +904,7 @@ public final class AIProviderManager {
     public func metricsSummary(tradeDate: String? = nil) -> ProviderMetricsSummary {
         let td = tradeDate ?? todayDateString()
         let cfg = loadConfig()
-        let rows = (try? db.query("SELECT * FROM ai_provider_metrics WHERE trade_date=? ORDER BY provider ASC", [.text(td)])) ?? []
+        let rows = (try? db.query("SELECT * FROM ai_provider_metrics WHERE trade_date=? ORDER BY provider ASC", params: [.text(td)])) ?? []
         let parsed: [ProviderMetricRow] = rows.map { r in
             ProviderMetricRow(
                 provider: (r["provider"] as? String) ?? "",
@@ -980,7 +980,7 @@ public final class AIProviderManager {
                 last_error = CASE WHEN excluded.last_error != '' THEN excluded.last_error ELSE last_error END,
                 updated_at = excluded.updated_at
             """,
-            [
+            params: [
                 .text(td), .text(provider.rawValue), .text(modelId),
                 .int(Int64(addCalls)), .int(Int64(addFail)), .int(Int64(addCache)),
                 .int(Int64(promptTokens)), .int(Int64(completionTokens)), .int(Int64(totalTokens)),
