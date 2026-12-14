@@ -195,7 +195,7 @@ final class MimiV3UpgradeTests: XCTestCase {
     func testWatchlistCenterMultiCategoryAndSafeRemoval() throws {
         let db = try MimiDatabase(path: ":memory:")
         let ledger = TradeLedgerService(db: db)
-        _ = try ledger.addTrade(accountType: .paper, code: "600519", name: "贵州茅台", side: .buy, tradeDate: "2026-12-10", tradeTime: "10:00:00", price: 100.0, qty: 100)
+        _ = try ledger.addTrade(accountType: .paper, code: "600519", name: "贵州茅台", side: .buy, tradeDate: "2026-12-10", tradeTime: "10:00:00", price: 50.0, qty: 100)
 
         let wl = WatchlistCenterService(db: db)
         wl.addStock(code: "600519", name: "贵州茅台", source: "首页", categories: [.shortTerm, .holdingWatch], quantScore: 82.0)

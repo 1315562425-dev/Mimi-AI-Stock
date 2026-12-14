@@ -13,7 +13,8 @@ public enum MimiSchema {
         "holding_diagnosis_history", "user_watchlist", "stock_analysis_history", "ai_model_predictions",
         "funnel_pool", "strategy_signals", "potential_pool",
         "safe_buy_research", "joint_research_reports", "ai_provider_metrics",
-        "trade_ledger_v2", "trade_reviews_v2", "opening_positions_v2"
+        "trade_ledger_v2", "trade_reviews_v2", "opening_positions_v2",
+        "unified_stock_pool", "ai_research_records", "strategy_weight_history", "sector_heat_snapshots"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -21,7 +22,8 @@ public enum MimiSchema {
         "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid",
         "idx_stock_analysis_code",
         "idx_funnel_date", "idx_strat_sig_date", "idx_joint_res_date",
-        "idx_trade_ledger_v2_acct", "idx_trade_reviews_v2_acct", "idx_opening_pos_v2_acct"
+        "idx_trade_ledger_v2_acct", "idx_trade_reviews_v2_acct", "idx_opening_pos_v2_acct",
+        "idx_unified_pool_date", "idx_ai_research_code"
     ]
 
     public static let sql: String = """

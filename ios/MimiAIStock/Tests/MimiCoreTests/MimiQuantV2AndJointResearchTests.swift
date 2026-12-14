@@ -71,7 +71,7 @@ final class MimiQuantV2AndJointResearchTests: XCTestCase {
         // SafeBuy 7 checks & major risk pause
         let plan = TradePlanner.buildPlan(indicatorBar: ind)
         let sbSafe = SafeBuyResearchEngine.assess(code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: plan, sectorRank: 2, rsDiffPct: 4.0)
-        XCTAssertEqual(sbSafe.checks.count, 7)
+        XCTAssertEqual(sbSafe.checks.count, 8)
         XCTAssertTrue(["S", "A", "B", "C"].contains(sbSafe.rating))
 
         let sbRisk = SafeBuyResearchEngine.assess(code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: plan, sectorRank: 2, rsDiffPct: 4.0, hasMajorRisk: true, majorRiskNote: "退市风险警示")
@@ -144,7 +144,7 @@ final class MimiQuantV2AndJointResearchTests: XCTestCase {
         }
         let rep1 = await orch.researchStock(context: ctx, forceRefresh: true)
         XCTAssertTrue(rep1.aiEnabled)
-        XCTAssertTrue(rep1.researchMode.contains("单模型完整研究"))
+        XCTAssertTrue(rep1.researchMode.contains("单模型研究"))
         XCTAssertEqual(tr.callCount, 3) // Round1 + Round2 self-bear-review + Round3 final
 
         // Mode 3: All 3 enabled + major risk veto

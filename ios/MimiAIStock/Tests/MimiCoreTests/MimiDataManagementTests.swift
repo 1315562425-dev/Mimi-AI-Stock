@@ -21,7 +21,7 @@ final class MimiDataManagementTests: XCTestCase {
         let health = DataManagementService.checkDatabaseHealth(db: db)
         XCTAssertTrue(health.integrityOk)
         XCTAssertEqual(health.duplicateTradeCount, 0)
-        XCTAssertEqual(health.totalTables, 43)
+        XCTAssertEqual(health.totalTables, 47)
 
         // 插入一条完全重复的记录，验证重复检测生效
         _ = try svc.addTrade(
