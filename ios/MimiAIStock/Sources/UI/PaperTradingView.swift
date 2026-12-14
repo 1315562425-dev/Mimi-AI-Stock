@@ -7,6 +7,7 @@ struct PaperTradingView: View {
     @State private var showBuySheet = false
     @State private var showSellSheet = false
     @State private var showCapitalSheet = false
+    @State private var showCopyLiveSheet = false
     @State private var showResetAlert = false
     @State private var initCapInput = ""
 
@@ -63,18 +64,27 @@ struct PaperTradingView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { vm.refreshTradeLedgers() }
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        UnifiedTrashView(vm: vm)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
                     Menu {
+                        Button("复制实盘持仓到模拟账户") { showCopyLiveSheet = true }
                         Button("修改初始模拟资金") {
                             initCapInput = String(format: "%.0f", dash?.initialCapital ?? 10000)
                             showCapitalSheet = true
                         }
-                        Button("刷新行情与重算") { vm.refreshTradeLedgers() }
+                        Button("重新计算持仓") { vm.recalculatePaperPositions() }
                         Button("重置旧模拟引擎", role: .destructive) { showResetAlert = true }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
                 }
+            }
+            .sheet(isPresented: $showCopyLiveSheet) {
+                CopyLiveToPaperSheet(vm: vm)
             }
             .sheet(isPresented: $showBuySheet) {
                 LedgerBuySheet(vm: vm, accountType: .paper)
@@ -188,6 +198,36 @@ struct PaperTradingView: View {
                     miniMetric("交易次数", "\(d.tradeCount) 笔")
                     miniMetric("连胜 / 连亏", "\(d.maxWinStreak) / \(d.maxLossStreak)")
                     miniMetric("仓位 / 使用率", String(format: "%.0f%% / %.0f%%", d.positionRatioPct, d.cashUtilizationPct))
+                }
+            }
+            .cardStyle()
+        }
+
+        if let st = vm.paperSyncStatus {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("模拟持仓同步状态")
+                        .font(.caption.bold())
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text(st.isConsistent ? "账实一致" : "需要重算")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background((st.isConsistent ? MimiTheme.okGreen : MimiTheme.stockUp).opacity(0.2))
+                        .foregroundColor(st.isConsistent ? MimiTheme.okGreen : MimiTheme.stockUp)
+                        .cornerRadius(4)
+                }
+                Text("有效成交 \(st.validTradeCount) 笔 · 期初库存 \(st.openingPositionCount) 只 · 当前持仓 \(st.currentPositionCount) 只")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundColor(MimiTheme.textMuted)
+                HStack {
+                    Text("计算时间：\(st.calculatedAt)")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                    Spacer()
+                    Button("重新计算持仓") { vm.recalculatePaperPositions() }
+                        .font(.caption2.bold())
+                        .foregroundColor(MimiTheme.accentBlue)
                 }
             }
             .cardStyle()

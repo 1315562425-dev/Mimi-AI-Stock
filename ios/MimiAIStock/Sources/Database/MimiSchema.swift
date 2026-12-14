@@ -13,7 +13,7 @@ public enum MimiSchema {
         "holding_diagnosis_history", "user_watchlist", "stock_analysis_history", "ai_model_predictions",
         "funnel_pool", "strategy_signals", "potential_pool",
         "safe_buy_research", "joint_research_reports", "ai_provider_metrics",
-        "trade_ledger_v2", "trade_reviews_v2"
+        "trade_ledger_v2", "trade_reviews_v2", "opening_positions_v2"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -21,7 +21,7 @@ public enum MimiSchema {
         "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid",
         "idx_stock_analysis_code",
         "idx_funnel_date", "idx_strat_sig_date", "idx_joint_res_date",
-        "idx_trade_ledger_v2_acct", "idx_trade_reviews_v2_acct"
+        "idx_trade_ledger_v2_acct", "idx_trade_reviews_v2_acct", "idx_opening_pos_v2_acct"
     ]
 
     public static let sql: String = """
@@ -639,5 +639,22 @@ public enum MimiSchema {
         updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_trade_reviews_v2_acct ON trade_reviews_v2(account_type, is_deleted, trade_date);
+    CREATE TABLE IF NOT EXISTS opening_positions_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_type TEXT NOT NULL DEFAULT 'paper',
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        qty INTEGER NOT NULL,
+        cost_price REAL NOT NULL,
+        entry_date TEXT NOT NULL,
+        stop_loss REAL DEFAULT 0,
+        take_profit REAL DEFAULT 0,
+        source_note TEXT DEFAULT '',
+        is_deleted INTEGER DEFAULT 0,
+        deleted_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_opening_pos_v2_acct ON opening_positions_v2(account_type, is_deleted, code);
     """
 }

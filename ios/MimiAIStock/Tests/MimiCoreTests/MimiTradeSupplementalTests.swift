@@ -128,4 +128,61 @@ final class MimiTradeSupplementalTests: XCTestCase {
             XCTFail("不存在的代码 999999 不得匹配或编造名称")
         }
     }
+
+    func testCopyLiveToPaperSyncStatusAndUnifiedTrash() throws {
+        let db = try MimiDatabase(path: ":memory:")
+        let svc = TradeLedgerService(db: db)
+
+        // 1. 从实盘复制期初持仓到模拟账户（不生成虚假成交，不影响实盘）
+        let reqs = [
+            CopyHoldingRequest(code: "600519", name: "贵州茅台", qty: 100, costPrice: 150.0, entryDate: "2026-12-10", stopLoss: 140.0, takeProfit: 170.0),
+            CopyHoldingRequest(code: "000001", name: "平安银行", qty: 200, costPrice: 10.0, entryDate: "2026-12-10")
+        ]
+        let copy1 = try svc.copyLiveHoldingsToPaper(items: reqs, conflictMode: .onlyNew, capitalMode: .keepExisting, asOfDate: "2026-12-14")
+        XCTAssertEqual(copy1.copiedCount, 2)
+        XCTAssertEqual(copy1.skippedCount, 0)
+        XCTAssertEqual(copy1.outcome.positions.count, 2)
+        XCTAssertTrue(copy1.outcome.records.isEmpty) // 期初库存不伪装成真实成交
+
+        // 2. 再次以 onlyNew 模式同步应全部跳过，避免重复导入
+        let copy2 = try svc.copyLiveHoldingsToPaper(items: reqs, conflictMode: .onlyNew, capitalMode: .keepExisting, asOfDate: "2026-12-14")
+        XCTAssertEqual(copy2.copiedCount, 0)
+        XCTAssertEqual(copy2.skippedCount, 2)
+
+        // 3. 模拟卖出部分复制持仓（受 T+1 校验，12-10 期初持仓 12-12 可卖）
+        let sellRes = try svc.addTrade(
+            accountType: .paper, code: "000001", name: "平安银行", side: .sell,
+            tradeDate: "2026-12-12", price: 11.0, qty: 100, reason: "止盈", asOfDate: "2026-12-14"
+        )
+        XCTAssertEqual(sellRes.outcome.positions.first { $0.code == "000001" }?.qty, 100)
+
+        // 4. 持仓同步状态检查
+        let syncSt = svc.checkSyncStatus(accountType: .paper, asOfDate: "2026-12-14")
+        XCTAssertTrue(syncSt.isConsistent)
+        XCTAssertFalse(syncSt.needsRecalculation)
+        XCTAssertEqual(syncSt.validTradeCount, 1)
+        XCTAssertEqual(syncSt.openingPositionCount, 2)
+        XCTAssertEqual(syncSt.currentPositionCount, 2)
+
+        // 5. 统一垃圾桶：软删除卖出成交 + 软删除复盘 -> 按账户/类型筛选 -> 批量恢复 & 清空
+        _ = try svc.softDeleteTrade(id: sellRes.recordId, accountType: .paper, asOfDate: "2026-12-14")
+        let revId = try svc.addReview(accountType: .live, code: "600519", name: "贵州茅台", tradeDate: "2026-12-12", buyReason: "实盘复盘")
+        try svc.softDeleteReview(id: revId, accountType: .live)
+
+        let allTrash = svc.fetchAllTrashItems()
+        XCTAssertEqual(allTrash.count, 2)
+        XCTAssertEqual(svc.fetchAllTrashItems(accountFilter: .paper).count, 1)
+        XCTAssertEqual(svc.fetchAllTrashItems(accountFilter: .live, kindFilter: .review).count, 1)
+
+        // 批量恢复
+        try svc.batchRestoreTrashItems(allTrash)
+        XCTAssertTrue(svc.fetchAllTrashItems().isEmpty)
+        XCTAssertEqual(svc.replayAccount(accountType: .paper, asOfDate: "2026-12-14").positions.first { $0.code == "000001" }?.qty, 100)
+
+        // 彻底删除与清空
+        try svc.softDeleteReview(id: revId, accountType: .live)
+        XCTAssertEqual(svc.fetchAllTrashItems().count, 1)
+        try svc.emptyTrash(accountFilter: .live)
+        XCTAssertTrue(svc.fetchAllTrashItems().isEmpty)
+    }
 }

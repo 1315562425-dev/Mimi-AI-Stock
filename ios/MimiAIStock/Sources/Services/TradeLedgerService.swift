@@ -211,6 +211,87 @@ public struct AccountReplayOutcome: Equatable {
     public let statistics: TradeStatisticsReport
 }
 
+public struct OpeningPositionRecord: Identifiable, Codable, Equatable {
+    public let id: Int64
+    public let accountType: TradeAccountType
+    public let code: String
+    public let name: String
+    public let qty: Int
+    public let costPrice: Double
+    public let entryDate: String
+    public let stopLoss: Double
+    public let takeProfit: Double
+    public let sourceNote: String
+    public let isDeleted: Bool
+    public let deletedAt: String
+}
+
+public struct PositionSyncStatus: Equatable {
+    public let accountType: TradeAccountType
+    public let validTradeCount: Int
+    public let openingPositionCount: Int
+    public let currentPositionCount: Int
+    public let calculatedAt: String
+    public let isConsistent: Bool
+    public let anomalyNote: String
+    public let needsRecalculation: Bool
+}
+
+public enum CopyConflictMode: String, CaseIterable, Identifiable {
+    case overwrite = "覆盖同名股票"
+    case append = "追加合并持仓"
+    case onlyNew = "仅同步新增股票"
+    public var id: String { rawValue }
+}
+
+public enum CopyCapitalMode: String, CaseIterable, Identifiable {
+    case keepExisting = "保留现有模拟初始资金"
+    case addMarketValue = "将复制持仓成本计入模拟初始资金"
+    public var id: String { rawValue }
+}
+
+public struct CopyHoldingRequest: Identifiable, Equatable {
+    public var id: String { code }
+    public let code: String
+    public let name: String
+    public var qty: Int
+    public var costPrice: Double
+    public var entryDate: String
+    public var stopLoss: Double
+    public var takeProfit: Double
+
+    public init(code: String, name: String, qty: Int, costPrice: Double, entryDate: String, stopLoss: Double = 0, takeProfit: Double = 0) {
+        self.code = code
+        self.name = name
+        self.qty = qty
+        self.costPrice = costPrice
+        self.entryDate = entryDate
+        self.stopLoss = stopLoss
+        self.takeProfit = takeProfit
+    }
+}
+
+public enum TrashItemKind: String, CaseIterable, Identifiable {
+    case buyTrade = "买入成交"
+    case sellTrade = "卖出成交"
+    case review = "交易复盘"
+    case openingPosition = "期初持仓"
+    case liveHolding = "实盘持仓"
+
+    public var id: String { rawValue }
+}
+
+public struct UnifiedTrashItem: Identifiable, Equatable {
+    public let id: String
+    public let rawId: Int64
+    public let accountType: TradeAccountType
+    public let kind: TrashItemKind
+    public let code: String
+    public let name: String
+    public let summary: String
+    public let deletedAt: String
+}
+
 // MARK: - Decimal 精度工具
 fileprivate func d(_ val: Double) -> Decimal {
     Decimal(string: String(format: "%.6f", val)) ?? Decimal(val)
@@ -602,6 +683,24 @@ public final class TradeLedgerService {
         let initCapDec = d(getInitialCapital(for: accountType))
         var cashDec = initCapDec
         var posMap: [String: LotPositionState] = [:]
+        var openingCostDec = Decimal(0)
+
+        // 先加载期初库存（如从实盘复制的期初持仓或手动补录的期初库存，不伪装成当天真实成交）
+        let openings = fetchOpeningPositions(accountType: accountType, includeDeleted: false)
+        for op in openings {
+            let costTot = round2(d(op.costPrice) * Decimal(op.qty))
+            openingCostDec += costTot
+            var st = posMap[op.code] ?? LotPositionState(code: op.code, name: op.name)
+            if st.firstBuyDate.isEmpty || op.entryDate < st.firstBuyDate { st.firstBuyDate = op.entryDate }
+            st.qty += op.qty
+            st.costTotal = round2(st.costTotal + costTot)
+            st.buyLots.append((op.entryDate, op.qty))
+            if op.stopLoss > 0 { st.stopLoss = op.stopLoss }
+            if op.takeProfit > 0 { st.takeProfit = op.takeProfit }
+            if st.buyReason.isEmpty { st.buyReason = op.sourceNote }
+            st.lastPrice = op.costPrice
+            posMap[op.code] = st
+        }
         var realizedTotalDec = Decimal(0)
         var computedRecords: [TradeLedgerRecord] = []
 
@@ -822,8 +921,9 @@ public final class TradeLedgerService {
         }
 
         let unrealizedDec = round2(totalMVDec - totalCostDec)
-        let cumPnlDec = round2(totalAssetsDec - initCapDec)
-        let totalRetPct = initCapDec > 0 ? dbl(round2((cumPnlDec / initCapDec) * Decimal(100))) : 0.0
+        let baselineCapDec = round2(initCapDec + openingCostDec)
+        let cumPnlDec = round2(totalAssetsDec - baselineCapDec)
+        let totalRetPct = baselineCapDec > 0 ? dbl(round2((cumPnlDec / baselineCapDec) * Decimal(100))) : 0.0
         let posRatio = totalAssetsDec > 0 ? dbl(round2((totalMVDec / totalAssetsDec) * Decimal(100))) : 0.0
         let cashUtil = initCapDec > 0 ? dbl(round2((totalMVDec / initCapDec) * Decimal(100))) : 0.0
 
@@ -1037,5 +1137,276 @@ public final class TradeLedgerService {
         f.dateFormat = "yyyy-MM-dd"
         guard let a = f.date(from: d1), let b = f.date(from: d2) else { return 0 }
         return max(0, Int(b.timeIntervalSince(a) / 86400.0))
+    }
+
+    // MARK: - 期初持仓、实盘复制到模拟、持仓同步检查
+    public func fetchOpeningPositions(accountType: TradeAccountType, includeDeleted: Bool = false) -> [OpeningPositionRecord] {
+        let sql = includeDeleted
+            ? "SELECT * FROM opening_positions_v2 WHERE account_type=? ORDER BY entry_date DESC, id DESC"
+            : "SELECT * FROM opening_positions_v2 WHERE account_type=? AND is_deleted=0 ORDER BY entry_date DESC, id DESC"
+        let rows = (try? db.query(sql, params: [.text(accountType.rawValue)])) ?? []
+        return rows.map { r in
+            OpeningPositionRecord(
+                id: (r["id"] as? Int64) ?? 0,
+                accountType: TradeAccountType(rawValue: (r["account_type"] as? String) ?? "paper") ?? .paper,
+                code: (r["code"] as? String) ?? "",
+                name: (r["name"] as? String) ?? "",
+                qty: Int((r["qty"] as? Int64) ?? 0),
+                costPrice: (r["cost_price"] as? Double) ?? 0.0,
+                entryDate: (r["entry_date"] as? String) ?? "",
+                stopLoss: (r["stop_loss"] as? Double) ?? 0.0,
+                takeProfit: (r["take_profit"] as? Double) ?? 0.0,
+                sourceNote: (r["source_note"] as? String) ?? "",
+                isDeleted: ((r["is_deleted"] as? Int64) ?? 0) == 1,
+                deletedAt: (r["deleted_at"] as? String) ?? ""
+            )
+        }
+    }
+
+    @discardableResult
+    public func addOpeningPosition(
+        accountType: TradeAccountType,
+        code: String,
+        name: String,
+        qty: Int,
+        costPrice: Double,
+        entryDate: String,
+        stopLoss: Double = 0,
+        takeProfit: Double = 0,
+        sourceNote: String = "手动补录期初持仓"
+    ) throws -> Int64 {
+        let normCode = MarketRules.normalizeCode(code)
+        guard !normCode.isEmpty else { throw TradeLedgerError.invalidInput("股票代码不能为空") }
+        guard qty >= 100 && qty % 100 == 0 else { throw TradeLedgerError.invalidInput("期初持仓数量必须为 100 股整数倍") }
+        guard costPrice > 0 else { throw TradeLedgerError.invalidInput("成本价必须大于 0") }
+        let now = MimiDatabase.nowString()
+        try db.execute(
+            """
+            INSERT INTO opening_positions_v2(
+                account_type, code, name, qty, cost_price, entry_date,
+                stop_loss, take_profit, source_note, is_deleted, deleted_at, created_at, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            params: [
+                .text(accountType.rawValue), .text(normCode), .text(name.isEmpty ? normCode : name),
+                .int(Int64(qty)), .double(costPrice), .text(entryDate),
+                .double(stopLoss), .double(takeProfit), .text(sourceNote),
+                .int(0), .text(""), .text(now), .text(now)
+            ]
+        )
+        let row = (try? db.query("SELECT id FROM opening_positions_v2 ORDER BY id DESC LIMIT 1"))?.first
+        return (row?["id"] as? Int64) ?? 0
+    }
+
+    public func copyLiveHoldingsToPaper(
+        items: [CopyHoldingRequest],
+        conflictMode: CopyConflictMode,
+        capitalMode: CopyCapitalMode,
+        quotes: [String: (price: Double, pctChg: Double)] = [:],
+        asOfDate: String? = nil
+    ) throws -> (copiedCount: Int, skippedCount: Int, outcome: AccountReplayOutcome) {
+        let existingPaperOpenings = fetchOpeningPositions(accountType: .paper, includeDeleted: false)
+        let existingCodes = Set(existingPaperOpenings.map { $0.code })
+        let now = MimiDatabase.nowString()
+        var copied = 0
+        var skipped = 0
+        var addedCost = 0.0
+
+        try db.transaction { exec in
+            for item in items {
+                let norm = MarketRules.normalizeCode(item.code)
+                guard !norm.isEmpty, item.qty >= 100, item.qty % 100 == 0, item.costPrice > 0 else {
+                    skipped += 1
+                    continue
+                }
+                if existingCodes.contains(norm) {
+                    switch conflictMode {
+                    case .onlyNew:
+                        skipped += 1
+                        continue
+                    case .overwrite:
+                        try exec("UPDATE opening_positions_v2 SET is_deleted=1, deleted_at=?, updated_at=? WHERE account_type='paper' AND code=? AND is_deleted=0",
+                                 [.text(now), .text(now), .text(norm)])
+                    case .append:
+                        break
+                    }
+                }
+                try exec(
+                    """
+                    INSERT INTO opening_positions_v2(
+                        account_type, code, name, qty, cost_price, entry_date,
+                        stop_loss, take_profit, source_note, is_deleted, deleted_at, created_at, updated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    [
+                        .text("paper"), .text(norm), .text(item.name.isEmpty ? norm : item.name),
+                        .int(Int64(item.qty)), .double(item.costPrice), .text(item.entryDate),
+                        .double(item.stopLoss), .double(item.takeProfit), .text("从实盘复制期初持仓"),
+                        .int(0), .text(""), .text(now), .text(now)
+                    ]
+                )
+                copied += 1
+                addedCost += Double(item.qty) * item.costPrice
+            }
+        }
+
+        if capitalMode == .addMarketValue && addedCost > 0 {
+            let curCap = getInitialCapital(for: .paper)
+            try updateInitialCapital(accountType: .paper, newCapital: curCap + addedCost)
+        }
+
+        let outcome = replayAccount(accountType: .paper, quotes: quotes, asOfDate: asOfDate)
+        return (copied, skipped, outcome)
+    }
+
+    public func checkSyncStatus(
+        accountType: TradeAccountType,
+        quotes: [String: (price: Double, pctChg: Double)] = [:],
+        asOfDate: String? = nil
+    ) -> PositionSyncStatus {
+        let activeTrades = fetchRecords(accountType: accountType, includeDeleted: false)
+        let openings = fetchOpeningPositions(accountType: accountType, includeDeleted: false)
+        let evalDate = asOfDate ?? todayString()
+        let now = MimiDatabase.nowString()
+        do {
+            let outcome = try simulateReplay(accountType: accountType, records: activeTrades, quotes: quotes, asOfDate: evalDate)
+            return PositionSyncStatus(
+                accountType: accountType,
+                validTradeCount: activeTrades.count,
+                openingPositionCount: openings.count,
+                currentPositionCount: outcome.positions.count,
+                calculatedAt: now,
+                isConsistent: true,
+                anomalyNote: "有效成交与期初持仓重放校验通过",
+                needsRecalculation: false
+            )
+        } catch {
+            return PositionSyncStatus(
+                accountType: accountType,
+                validTradeCount: activeTrades.count,
+                openingPositionCount: openings.count,
+                currentPositionCount: 0,
+                calculatedAt: now,
+                isConsistent: false,
+                anomalyNote: error.localizedDescription,
+                needsRecalculation: true
+            )
+        }
+    }
+
+    // MARK: - 统一垃圾桶（支持分类筛选、单条/批量恢复、单条/批量彻底删除、一键清空）
+    public func fetchAllTrashItems(
+        accountFilter: TradeAccountType? = nil,
+        kindFilter: TrashItemKind? = nil
+    ) -> [UnifiedTrashItem] {
+        var list: [UnifiedTrashItem] = []
+
+        // 1. 软删除的成交记录
+        for acct in TradeAccountType.allCases {
+            if let af = accountFilter, af != acct { continue }
+            let delTrades = fetchRecords(accountType: acct, includeDeleted: true).filter { $0.isDeleted }
+            for t in delTrades {
+                let k: TrashItemKind = t.side == .buy ? .buyTrade : .sellTrade
+                if let kf = kindFilter, kf != k { continue }
+                list.append(UnifiedTrashItem(
+                    id: "trade_\(t.id)", rawId: t.id, accountType: acct, kind: k,
+                    code: t.code, name: t.name,
+                    summary: String(format: "%@ %d股 @ %.2f (%@)", t.side.displayName, t.qty, t.price, t.tradeDate),
+                    deletedAt: t.deletedAt
+                ))
+            }
+
+            // 2. 软删除的复盘记录
+            if kindFilter == nil || kindFilter == .review {
+                let delRevs = fetchReviews(accountType: acct, includeDeleted: true).filter { $0.isDeleted }
+                for r in delRevs {
+                    list.append(UnifiedTrashItem(
+                        id: "review_\(r.id)", rawId: r.id, accountType: acct, kind: .review,
+                        code: r.code, name: r.name,
+                        summary: "复盘(\(r.tradeDate))：\(r.lessonSummary.isEmpty ? r.buyReason : r.lessonSummary)",
+                        deletedAt: r.deletedAt
+                    ))
+                }
+            }
+
+            // 3. 软删除的期初持仓
+            if kindFilter == nil || kindFilter == .openingPosition {
+                let delOps = fetchOpeningPositions(accountType: acct, includeDeleted: true).filter { $0.isDeleted }
+                for op in delOps {
+                    list.append(UnifiedTrashItem(
+                        id: "opening_\(op.id)", rawId: op.id, accountType: acct, kind: .openingPosition,
+                        code: op.code, name: op.name,
+                        summary: String(format: "%d股 · 成本 %.2f (%@)", op.qty, op.costPrice, op.sourceNote),
+                        deletedAt: op.deletedAt
+                    ))
+                }
+            }
+        }
+
+        // 4. 软删除的实盘持仓（user_holdings）
+        if (accountFilter == nil || accountFilter == .live) && (kindFilter == nil || kindFilter == .liveHolding) {
+            let rows = (try? db.query("SELECT * FROM user_holdings WHERE account_type='live' AND status='deleted' ORDER BY deleted_at DESC")) ?? []
+            for r in rows {
+                let hid = (r["id"] as? Int64) ?? 0
+                let code = (r["code"] as? String) ?? ""
+                let name = (r["name"] as? String) ?? code
+                let qty = Int((r["qty"] as? Int64) ?? 0)
+                let cost = (r["cost_price"] as? Double) ?? 0.0
+                let delAt = (r["deleted_at"] as? String) ?? ""
+                list.append(UnifiedTrashItem(
+                    id: "liveholding_\(hid)", rawId: hid, accountType: .live, kind: .liveHolding,
+                    code: code, name: name,
+                    summary: String(format: "实盘持仓 %d股 · 成本 %.2f", qty, cost),
+                    deletedAt: delAt
+                ))
+            }
+        }
+
+        return list.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    public func restoreTrashItem(_ item: UnifiedTrashItem, quotes: [String: (price: Double, pctChg: Double)] = [:]) throws {
+        switch item.kind {
+        case .buyTrade, .sellTrade:
+            _ = try restoreTrade(id: item.rawId, accountType: item.accountType, quotes: quotes)
+        case .review:
+            try restoreReview(id: item.rawId, accountType: item.accountType)
+        case .openingPosition:
+            let now = MimiDatabase.nowString()
+            try db.execute("UPDATE opening_positions_v2 SET is_deleted=0, deleted_at='', updated_at=? WHERE id=?",
+                           params: [.text(now), .int(item.rawId)])
+        case .liveHolding:
+            try db.execute("UPDATE user_holdings SET status='open', deleted_at='' WHERE id=?", params: [.int(item.rawId)])
+        }
+    }
+
+    public func hardDeleteTrashItem(_ item: UnifiedTrashItem) throws {
+        switch item.kind {
+        case .buyTrade, .sellTrade:
+            try db.execute("DELETE FROM trade_ledger_v2 WHERE id=? AND is_deleted=1", params: [.int(item.rawId)])
+        case .review:
+            try db.execute("DELETE FROM trade_reviews_v2 WHERE id=? AND is_deleted=1", params: [.int(item.rawId)])
+        case .openingPosition:
+            try db.execute("DELETE FROM opening_positions_v2 WHERE id=? AND is_deleted=1", params: [.int(item.rawId)])
+        case .liveHolding:
+            try db.execute("DELETE FROM user_holdings WHERE id=? AND status='deleted'", params: [.int(item.rawId)])
+        }
+    }
+
+    public func batchRestoreTrashItems(_ items: [UnifiedTrashItem], quotes: [String: (price: Double, pctChg: Double)] = [:]) throws {
+        for item in items {
+            try restoreTrashItem(item, quotes: quotes)
+        }
+    }
+
+    public func batchHardDeleteTrashItems(_ items: [UnifiedTrashItem]) throws {
+        for item in items {
+            try hardDeleteTrashItem(item)
+        }
+    }
+
+    public func emptyTrash(accountFilter: TradeAccountType? = nil) throws {
+        let items = fetchAllTrashItems(accountFilter: accountFilter)
+        try batchHardDeleteTrashItems(items)
     }
 }

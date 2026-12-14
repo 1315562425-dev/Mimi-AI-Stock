@@ -173,6 +173,8 @@ final class AppViewModel: ObservableObject {
     @Published var liveReviews: [TradeReviewRecord] = []
     @Published var lastDeletedPaperReview: TradeReviewRecord? = nil
     @Published var lastDeletedLiveReview: TradeReviewRecord? = nil
+    @Published var paperSyncStatus: PositionSyncStatus? = nil
+    @Published var unifiedTrashItems: [UnifiedTrashItem] = []
     @Published var ledgerActionMessage: String = ""
     @Published var ledgerErrorMessage: String = ""
 
@@ -1302,6 +1304,8 @@ final class AppViewModel: ObservableObject {
         liveLedgerOutcome = tradeLedger.replayAccount(accountType: .live, quotes: q, asOfDate: todayString)
         paperReviews = tradeLedger.fetchReviews(accountType: .paper)
         liveReviews = tradeLedger.fetchReviews(accountType: .live)
+        paperSyncStatus = tradeLedger.checkSyncStatus(accountType: .paper, quotes: q, asOfDate: todayString)
+        unifiedTrashItems = tradeLedger.fetchAllTrashItems()
     }
 
     @discardableResult
@@ -1482,6 +1486,92 @@ final class AppViewModel: ObservableObject {
                 liveReviews = tradeLedger.fetchReviews(accountType: .live)
             }
             ledgerActionMessage = "\(review.accountType.displayName)：已撤销删除并恢复复盘记录"
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - 实盘复制到模拟 & 统一垃圾桶操作
+    func copyLiveHoldingsToPaper(
+        items: [CopyHoldingRequest],
+        conflictMode: CopyConflictMode,
+        capitalMode: CopyCapitalMode
+    ) {
+        guard let tradeLedger else { return }
+        ledgerErrorMessage = ""
+        do {
+            let res = try tradeLedger.copyLiveHoldingsToPaper(
+                items: items, conflictMode: conflictMode, capitalMode: capitalMode,
+                quotes: currentLedgerQuotesMap(), asOfDate: todayString
+            )
+            refreshTradeLedgers()
+            ledgerActionMessage = "已从实盘复制 \(res.copiedCount) 只期初持仓到模拟账户（跳过 \(res.skippedCount) 只，不影响实盘数据）"
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+        }
+    }
+
+    func recalculatePaperPositions() {
+        refreshTradeLedgers()
+        ledgerActionMessage = "模拟持仓已按全部有效成交与期初库存重新计算（\(MimiDatabase.nowString())）"
+    }
+
+    func restoreTrashItem(_ item: UnifiedTrashItem) {
+        guard let tradeLedger else { return }
+        ledgerErrorMessage = ""
+        do {
+            try tradeLedger.restoreTrashItem(item, quotes: currentLedgerQuotesMap())
+            refreshBatchCState()
+            refreshTradeLedgers()
+            ledgerActionMessage = "已恢复：\(item.name)(\(item.code)) [\(item.kind.rawValue)]"
+        } catch {
+            ledgerErrorMessage = "恢复失败：\(error.localizedDescription)"
+        }
+    }
+
+    func hardDeleteTrashItem(_ item: UnifiedTrashItem) {
+        guard let tradeLedger else { return }
+        do {
+            try tradeLedger.hardDeleteTrashItem(item)
+            refreshBatchCState()
+            refreshTradeLedgers()
+            ledgerActionMessage = "已彻底删除：\(item.name)(\(item.code))"
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+        }
+    }
+
+    func batchRestoreTrashItems(_ items: [UnifiedTrashItem]) {
+        guard let tradeLedger else { return }
+        do {
+            try tradeLedger.batchRestoreTrashItems(items, quotes: currentLedgerQuotesMap())
+            refreshBatchCState()
+            refreshTradeLedgers()
+            ledgerActionMessage = "已批量恢复 \(items.count) 条记录"
+        } catch {
+            ledgerErrorMessage = "批量恢复失败：\(error.localizedDescription)"
+        }
+    }
+
+    func batchHardDeleteTrashItems(_ items: [UnifiedTrashItem]) {
+        guard let tradeLedger else { return }
+        do {
+            try tradeLedger.batchHardDeleteTrashItems(items)
+            refreshBatchCState()
+            refreshTradeLedgers()
+            ledgerActionMessage = "已批量彻底删除 \(items.count) 条记录"
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+        }
+    }
+
+    func emptyUnifiedTrash(accountFilter: TradeAccountType? = nil) {
+        guard let tradeLedger else { return }
+        do {
+            try tradeLedger.emptyTrash(accountFilter: accountFilter)
+            refreshBatchCState()
+            refreshTradeLedgers()
+            ledgerActionMessage = "垃圾桶已清空"
         } catch {
             ledgerErrorMessage = error.localizedDescription
         }

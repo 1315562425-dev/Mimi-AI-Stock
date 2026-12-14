@@ -111,6 +111,18 @@ struct MineView: View {
                 // 3. 数据备份与系统诊断
                 Section("数据与系统") {
                     NavigationLink {
+                        UnifiedTrashView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("统一垃圾桶（实盘/模拟恢复）", systemImage: "trash")
+                            Spacer()
+                            Text("\(vm.unifiedTrashItems.count) 项")
+                                .font(.caption)
+                                .foregroundColor(vm.unifiedTrashItems.isEmpty ? MimiTheme.textMuted : MimiTheme.warnAmber)
+                        }
+                    }
+
+                    NavigationLink {
                         BackupSubView(vm: vm, stage0Store: stage0Store)
                     } label: {
                         HStack {
