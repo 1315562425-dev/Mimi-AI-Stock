@@ -11,6 +11,12 @@ struct MineView: View {
                 // 1. 策略与复盘
                 Section("策略验证与复盘") {
                     NavigationLink {
+                        QuantV2HubView(vm: vm)
+                    } label: {
+                        Label("全市场智能投研 2.0（六策略/安心买/联合投研）", systemImage: "sparkles.rectangle.stack")
+                    }
+
+                    NavigationLink {
                         BacktestSubView(vm: vm)
                     } label: {
                         Label("历史回测（A/B/C 对比）", systemImage: "chart.bar.xaxis")
@@ -153,13 +159,21 @@ private struct MultiAIManagementView: View {
                 Toggle("复杂个股/策略允许开启深度思考", isOn: $cfg.allowDeepThinking)
 
                 Stepper("深度思考单次上限：\(cfg.deepThinkingMaxTokens) tokens", value: $cfg.deepThinkingMaxTokens, in: 800...4800, step: 400)
-                Stepper("每日总调用上限：\(cfg.dailyCallLimit) 次", value: $cfg.dailyCallLimit, in: 1...100)
+                Stepper("每日总调用上限：\(cfg.dailyCallLimit) 次", value: $cfg.dailyCallLimit, in: 1...200)
                 Stepper("每日总 Token 上限：\(cfg.dailyTokenLimit)", value: $cfg.dailyTokenLimit, in: 5000...500_000, step: 5000)
+                Stepper(String(format: "每日费用预算上限：$%.2f", cfg.dailyBudgetUSD), value: $cfg.dailyBudgetUSD, in: 0.5...20.0, step: 0.5)
+
+                let enabledCount = AIModelKind.allCases.filter { cfg.isEnabled($0) }.count
+                let modeHint = enabledCount == 3 ? "三模型联合独立研究（GPT裁决）" : (enabledCount == 2 ? "双模型联合研究（主裁决模型）" : (enabledCount == 1 ? "单模型完整15项研究（非多模型）" : "未启用AI（纯量化独立运行）"))
+                Text("当前联合投研模式：\(modeHint)")
+                    .font(.caption2.bold())
+                    .foregroundColor(MimiTheme.accentBlue)
 
                 if let mgr = vm.aiManager {
-                    let tot = mgr.totalUsageToday()
-                    Text(String(format: "今日汇总：%d 次 · %d tokens · 估算费用 $%.5f", tot.calls, tot.tokens, mgr.totalCostTodayUSD()))
-                        .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.accentBlue)
+                    let pm = mgr.metricsSummary()
+                    Text(String(format: "今日汇总：%d 次 · 失败 %d · 缓存命中 %.1f%% · %d tok · $%.4f",
+                                pm.totalCalls, pm.totalFailures, pm.cacheHitRatePct, pm.totalTokens, pm.totalCostUSD))
+                        .font(.caption2.monospacedDigit()).foregroundColor(pm.budgetExceeded ? MimiTheme.stockUp : MimiTheme.accentBlue)
                 }
 
                 Button("保存调度配置") {
@@ -176,8 +190,8 @@ private struct MultiAIManagementView: View {
                         vm.saveMultiAIConfig(cfg)
                     }
                 )) {
-                    Text("deepseek-flash (默认高性价比)").tag("deepseek-flash")
-                    Text("deepseek-v4-pro (旗舰推理)").tag("deepseek-v4-pro")
+                    Text("deepseek-v4-pro (默认旗舰Pro)").tag("deepseek-v4-pro")
+                    Text("deepseek-flash (仅手动选择)").tag("deepseek-flash")
                 }
 
                 Button(isCheckingModels ? "正在查询官方 /models..." : "检查官方模型可用状态") {
@@ -191,8 +205,8 @@ private struct MultiAIManagementView: View {
 
                 if let st = dsModelStatus ?? vm.aiManager?.cachedDeepSeekModelStatus() {
                     Text(st.statusMessage)
-                        .font(.caption2).foregroundColor(st.isFlashAvailable ? MimiTheme.okGreen : MimiTheme.warnAmber)
-                    Text("核查时间：\(st.checkedAt) · Pro可用：\(st.isProAvailable ? "是" : "否（将自动路由Flash）")")
+                        .font(.caption2).foregroundColor(st.isProAvailable ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                    Text("核查时间：\(st.checkedAt) · Pro可用：\(st.isProAvailable ? "是" : "否（禁止静默降级Flash）")")
                         .font(.caption2).foregroundColor(MimiTheme.textMuted)
                 }
             }

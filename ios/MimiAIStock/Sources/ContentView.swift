@@ -212,6 +212,72 @@ private struct HomeView: View {
                         .cardStyle()
                     }
 
+                    // 2.5 V2 全市场六策略 + 安心买入 + 联合投研总览
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("全市场智能投研 2.0")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.white)
+                            Spacer()
+                            NavigationLink {
+                                QuantV2HubView(vm: vm)
+                            } label: {
+                                Text("进入投研中心 >")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(MimiTheme.accentBlue)
+                            }
+                        }
+                        if let env2 = vm.marketEnvV2 {
+                            Text("市场状态：\(env2.regimeLabel)（\(String(format: "%.0f", env2.envScore))分） · \(env2.sentimentNote)")
+                                .font(.caption2)
+                                .foregroundColor(env2.allowEmptyPosition ? MimiTheme.warnAmber : MimiTheme.okGreen)
+                        }
+                        if let cov = vm.coverageReport {
+                            Text("全市场 \(cov.totalMarketCount) 只 · 成功 \(cov.scannedSuccessCount) · 候选 \(cov.finalCandidateCount) · 安心买(S/A) \(vm.safeBuyAssessments.filter { $0.canBuy }.count) 只 · 潜力观察 \(vm.potentialPool.count) 只")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(MimiTheme.textMuted)
+                        } else {
+                            Text("尚未执行全市场扫描；支持六大策略、五层漏斗、安心买入与三大模型联合投研")
+                                .font(.caption2)
+                                .foregroundColor(MimiTheme.textMuted)
+                        }
+                        HStack(spacing: 8) {
+                            NavigationLink {
+                                QuantV2HubView(vm: vm, initialTab: .sixStrategies)
+                            } label: {
+                                Text("六策略")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(MimiTheme.bgMain).foregroundColor(.white).cornerRadius(6)
+                            }
+                            NavigationLink {
+                                QuantV2HubView(vm: vm, initialTab: .safeBuy)
+                            } label: {
+                                Text("安心买入")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(MimiTheme.bgMain).foregroundColor(MimiTheme.okGreen).cornerRadius(6)
+                            }
+                            NavigationLink {
+                                QuantV2HubView(vm: vm, initialTab: .potentialPool)
+                            } label: {
+                                Text("潜力观察")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(MimiTheme.bgMain).foregroundColor(MimiTheme.warnAmber).cornerRadius(6)
+                            }
+                            NavigationLink {
+                                QuantV2HubView(vm: vm, initialTab: .jointResearch)
+                            } label: {
+                                Text("联合投研(\(vm.jointReports.count))")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .background(MimiTheme.bgMain).foregroundColor(MimiTheme.accentBlue).cornerRadius(6)
+                            }
+                        }
+                    }
+                    .cardStyle()
+
                     // 3. 今日正式精选卡片（点击进入 AI 选股）
                     Button {
                         selectedTab = 1

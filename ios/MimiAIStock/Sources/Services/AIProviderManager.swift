@@ -19,7 +19,7 @@ public enum AIModelKind: String, CaseIterable, Codable, Identifiable, Equatable 
         switch self {
         case .openai: return "gpt-4o-mini"
         case .gemini: return "gemini-2.5-flash"
-        case .deepseek: return "deepseek-flash"
+        case .deepseek: return "deepseek-v4-pro"
         }
     }
 
@@ -404,8 +404,8 @@ public struct MultiAIConfig: Codable, Equatable {
     public var autoFailover: Bool = true
     public var autoAIEnabled: Bool = true
     public var enabledProviders: [String: Bool] = [
-        AIModelKind.openai.rawValue: true,
-        AIModelKind.gemini.rawValue: true,
+        AIModelKind.openai.rawValue: false,
+        AIModelKind.gemini.rawValue: false,
         AIModelKind.deepseek.rawValue: true
     ]
     public var modelIds: [String: String] = [
@@ -413,16 +413,20 @@ public struct MultiAIConfig: Codable, Equatable {
         AIModelKind.gemini.rawValue: AIModelKind.gemini.defaultModelId,
         AIModelKind.deepseek.rawValue: AIModelKind.deepseek.defaultModelId
     ]
-    public var dailyCallLimit: Int = 15
-    public var dailyTokenLimit: Int = 50_000
+    public var twoModelJudge: AIModelKind = .openai
+    public var allowDegradeOnFailure: Bool = true
+    public var dailyBudgetUSD: Double = 2.0
+    public var dailyCallLimit: Int = 40
+    public var dailyTokenLimit: Int = 120_000
     public var allowDeepThinking: Bool = true
     public var deepThinkingMaxTokens: Int = 2400
-    public var standardMaxTokens: Int = 1000
+    public var standardMaxTokens: Int = 1200
 
     public init() {}
 
     public func isEnabled(_ kind: AIModelKind) -> Bool {
-        enabledProviders[kind.rawValue] ?? true
+        if let v = enabledProviders[kind.rawValue] { return v }
+        return kind == .deepseek
     }
 
     public func modelId(for kind: AIModelKind) -> String {
@@ -457,6 +461,34 @@ public struct AIUnifiedCallResult: Equatable {
     public let totalTokens: Int
     public let estimatedCostUSD: Double
     public let analyzedAt: String
+}
+
+public struct ProviderMetricRow: Codable, Equatable, Identifiable {
+    public var id: String { "\(provider)_\(modelId)" }
+    public let provider: String
+    public let modelId: String
+    public let calls: Int
+    public let failures: Int
+    public let cacheHits: Int
+    public let promptTokens: Int
+    public let completionTokens: Int
+    public let totalTokens: Int
+    public let costUSD: Double
+    public let avgLatencyMs: Double
+    public let lastError: String
+}
+
+public struct ProviderMetricsSummary: Codable, Equatable {
+    public let tradeDate: String
+    public let totalCalls: Int
+    public let totalFailures: Int
+    public let totalCacheHits: Int
+    public let totalTokens: Int
+    public let totalCostUSD: Double
+    public let cacheHitRatePct: Double
+    public let dailyBudgetUSD: Double
+    public let budgetExceeded: Bool
+    public let byProvider: [ProviderMetricRow]
 }
 
 public final class AIProviderManager {
@@ -668,20 +700,15 @@ public final class AIProviderManager {
         }
     }
 
-    private func resolveModelId(for kind: AIModelKind, cfg: MultiAIConfig, complexity: AITaskComplexity) -> (requested: String, effective: String, routedToFlash: Bool) {
+    private func resolveModelId(for kind: AIModelKind, cfg: MultiAIConfig, complexity: AITaskComplexity) throws -> (requested: String, effective: String, routedToFlash: Bool) {
         var req = cfg.modelId(for: kind)
         if kind == .deepseek {
-            // 严禁使用已于 2026-07-24 退役的 deepseek-chat / deepseek-reasoner
+            // 严禁使用已退役的 deepseek-chat / deepseek-reasoner；默认且禁止自动降级 Flash
             if req == "deepseek-chat" || req == "deepseek-reasoner" || req.isEmpty {
-                req = DeepSeekModelOption.flash.rawValue
+                req = DeepSeekModelOption.pro.rawValue
             }
-            // Top5 自动分析统一使用高性价比 Flash
-            if complexity == .standardTop5 {
-                return (DeepSeekModelOption.flash.rawValue, DeepSeekModelOption.flash.rawValue, req.contains("pro"))
-            }
-            // 若用户选了 Pro，检查官方 /models 缓存状态，已下线则如实路由到 Flash
             if req.contains("pro"), let st = cachedDeepSeekModelStatus(), !st.isProAvailable {
-                return (req, DeepSeekModelOption.flash.rawValue, true)
+                throw AIProviderError.invalidResponse(.deepseek, "DeepSeek 官方 /models 验证显示 \(req) 暂不可用（已禁止静默降级 Flash）")
             }
         }
         return (req, req, false)
@@ -789,7 +816,7 @@ public final class AIProviderManager {
                 continue
             }
 
-            let resolved = resolveModelId(for: kind, cfg: cfg, complexity: complexity)
+            let resolved = try resolveModelId(for: kind, cfg: cfg, complexity: complexity)
             let provider = makeProvider(for: kind, modelId: resolved.effective)
             do {
                 let raw = try await provider.completeJSON(
@@ -860,5 +887,176 @@ public final class AIProviderManager {
         }
 
         throw AIProviderError.missingAPIKey(cfg.primary)
+    }
+
+    // MARK: - 独立模型直连调用与费用/指标落库（供三大模型联合投研调度器使用）
+    public func enabledProvidersList() -> [AIModelKind] {
+        let cfg = loadConfig()
+        return AIModelKind.allCases.filter { cfg.isEnabled($0) }
+    }
+
+    public func setProviderEnabled(_ kind: AIModelKind, enabled: Bool) {
+        var cfg = loadConfig()
+        cfg.enabledProviders[kind.rawValue] = enabled
+        saveConfig(cfg)
+    }
+
+    public func metricsSummary(tradeDate: String? = nil) -> ProviderMetricsSummary {
+        let td = tradeDate ?? todayDateString()
+        let cfg = loadConfig()
+        let rows = (try? db.query("SELECT * FROM ai_provider_metrics WHERE trade_date=? ORDER BY provider ASC", [.text(td)])) ?? []
+        let parsed: [ProviderMetricRow] = rows.map { r in
+            ProviderMetricRow(
+                provider: (r["provider"] as? String) ?? "",
+                modelId: (r["model_id"] as? String) ?? "",
+                calls: Int((r["calls"] as? Int64) ?? 0),
+                failures: Int((r["failures"] as? Int64) ?? 0),
+                cacheHits: Int((r["cache_hits"] as? Int64) ?? 0),
+                promptTokens: Int((r["prompt_tokens"] as? Int64) ?? 0),
+                completionTokens: Int((r["completion_tokens"] as? Int64) ?? 0),
+                totalTokens: Int((r["total_tokens"] as? Int64) ?? 0),
+                costUSD: (r["cost_usd"] as? Double) ?? 0.0,
+                avgLatencyMs: (r["avg_latency_ms"] as? Double) ?? 0.0,
+                lastError: (r["last_error"] as? String) ?? ""
+            )
+        }
+        let totCalls = parsed.reduce(0) { $0 + $1.calls }
+        let totFail = parsed.reduce(0) { $0 + $1.failures }
+        let totCache = parsed.reduce(0) { $0 + $1.cacheHits }
+        let totTok = parsed.reduce(0) { $0 + $1.totalTokens }
+        let totCost = (parsed.reduce(0.0) { $0 + $1.costUSD } * 1_000_000.0).rounded() / 1_000_000.0
+        let denom = totCalls + totCache
+        let hitRate = denom > 0 ? ((Double(totCache) / Double(denom) * 1000.0).rounded() / 10.0) : 0.0
+        let exceeded = totCost >= cfg.dailyBudgetUSD || totCalls >= cfg.dailyCallLimit || totTok >= cfg.dailyTokenLimit
+        return ProviderMetricsSummary(
+            tradeDate: td,
+            totalCalls: totCalls,
+            totalFailures: totFail,
+            totalCacheHits: totCache,
+            totalTokens: totTok,
+            totalCostUSD: totCost,
+            cacheHitRatePct: hitRate,
+            dailyBudgetUSD: cfg.dailyBudgetUSD,
+            budgetExceeded: exceeded,
+            byProvider: parsed
+        )
+    }
+
+    public func recordMetric(
+        provider: AIModelKind,
+        modelId: String,
+        ok: Bool,
+        cacheHit: Bool,
+        promptTokens: Int,
+        completionTokens: Int,
+        totalTokens: Int,
+        costUSD: Double,
+        latencyMs: Int,
+        error: String
+    ) {
+        let td = todayDateString()
+        let now = MimiDatabase.nowString()
+        let safeErr = sanitize(error)
+        let addCalls = cacheHit ? 0 : 1
+        let addFail = (ok || cacheHit) ? 0 : 1
+        let addCache = cacheHit ? 1 : 0
+        try? db.execute(
+            """
+            INSERT INTO ai_provider_metrics(
+                trade_date, provider, model_id, calls, failures, cache_hits,
+                prompt_tokens, completion_tokens, total_tokens, cost_usd, avg_latency_ms, last_error, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(trade_date, provider, model_id) DO UPDATE SET
+                calls = calls + excluded.calls,
+                failures = failures + excluded.failures,
+                cache_hits = cache_hits + excluded.cache_hits,
+                prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+                completion_tokens = completion_tokens + excluded.completion_tokens,
+                total_tokens = total_tokens + excluded.total_tokens,
+                cost_usd = cost_usd + excluded.cost_usd,
+                avg_latency_ms = CASE WHEN (calls + excluded.calls) > 0
+                    THEN (avg_latency_ms * calls + excluded.avg_latency_ms) / (calls + excluded.calls)
+                    ELSE 0 END,
+                last_error = CASE WHEN excluded.last_error != '' THEN excluded.last_error ELSE last_error END,
+                updated_at = excluded.updated_at
+            """,
+            [
+                .text(td), .text(provider.rawValue), .text(modelId),
+                .int(Int64(addCalls)), .int(Int64(addFail)), .int(Int64(addCache)),
+                .int(Int64(promptTokens)), .int(Int64(completionTokens)), .int(Int64(totalTokens)),
+                .double(costUSD), .double(Double(latencyMs)), .text(safeErr), .text(now)
+            ]
+        )
+    }
+
+    public func callSpecificProvider(
+        _ kind: AIModelKind,
+        systemPrompt: String,
+        userPrompt: String,
+        thinkingMode: AIThinkingMode = .standard,
+        maxTokens: Int = 1800,
+        timeout: TimeInterval = 35
+    ) async throws -> AIUnifiedCallResult {
+        let cfg = loadConfig()
+        guard cfg.isEnabled(kind) else {
+            throw AIProviderError.providerDisabled(kind)
+        }
+        let summary = metricsSummary()
+        if summary.totalCalls >= cfg.dailyCallLimit {
+            throw AIProviderError.budgetExceeded("已达今日总调用上限（\(cfg.dailyCallLimit) 次）")
+        }
+        if summary.totalCostUSD >= cfg.dailyBudgetUSD {
+            throw AIProviderError.budgetExceeded(String(format: "已达今日 API 费用预算上限（$%.2f）", cfg.dailyBudgetUSD))
+        }
+        guard let key = loadAPIKey(for: kind) else {
+            let err = AIProviderError.missingAPIKey(kind)
+            saveStatus(kind: kind, result: "失败", error: err.localizedDescription)
+            recordMetric(provider: kind, modelId: cfg.modelId(for: kind), ok: false, cacheHit: false,
+                         promptTokens: 0, completionTokens: 0, totalTokens: 0, costUSD: 0, latencyMs: 0, error: err.localizedDescription)
+            throw err
+        }
+        let resolved = try resolveModelId(for: kind, cfg: cfg, complexity: .complexSingleStock)
+        let provider = makeProvider(for: kind, modelId: resolved.effective)
+        let t0 = Date()
+        do {
+            let raw = try await provider.completeJSON(
+                apiKey: key, systemPrompt: systemPrompt, userPrompt: userPrompt,
+                thinkingMode: thinkingMode, maxTokens: maxTokens, timeout: timeout
+            )
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let actualModel = raw.actualModelId.isEmpty ? resolved.effective : raw.actualModelId
+            let costUSD: Double
+            if kind == .deepseek {
+                costUSD = DeepSeekService.estimateCostUSD(model: actualModel, promptTokens: raw.promptTokens, completionTokens: raw.completionTokens, cacheHitTokens: 0)
+            } else {
+                costUSD = ((Double(raw.promptTokens) * 0.15 + Double(raw.completionTokens) * 0.60) / 1_000_000.0 * 1_000_000.0).rounded() / 1_000_000.0
+            }
+            recordUsage(kind: kind, tokens: raw.totalTokens, costUSD: costUSD)
+            recordMetric(provider: kind, modelId: actualModel, ok: true, cacheHit: false,
+                         promptTokens: raw.promptTokens, completionTokens: raw.completionTokens,
+                         totalTokens: raw.totalTokens, costUSD: costUSD, latencyMs: ms, error: "")
+            saveStatus(kind: kind, result: "成功 · \(actualModel) (\(raw.totalTokens) tok)", error: "")
+            return AIUnifiedCallResult(
+                content: raw.content, usedProvider: kind, requestedModelId: resolved.requested,
+                usedModelId: actualModel, wasRoutedToFlash: false, thinkingMode: thinkingMode,
+                fromCache: false, didFailover: false, failoverNotice: "",
+                promptTokens: raw.promptTokens, completionTokens: raw.completionTokens,
+                reasoningTokens: raw.reasoningTokens, totalTokens: raw.totalTokens,
+                estimatedCostUSD: costUSD, analyzedAt: MimiDatabase.nowString()
+            )
+        } catch let pErr as AIProviderError {
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            saveStatus(kind: kind, result: "失败", error: pErr.localizedDescription)
+            recordMetric(provider: kind, modelId: resolved.effective, ok: false, cacheHit: false,
+                         promptTokens: 0, completionTokens: 0, totalTokens: 0, costUSD: 0, latencyMs: ms, error: pErr.localizedDescription)
+            throw pErr
+        } catch {
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let wrapped = AIProviderError.networkError(kind, sanitize(error.localizedDescription))
+            saveStatus(kind: kind, result: "失败", error: wrapped.localizedDescription)
+            recordMetric(provider: kind, modelId: resolved.effective, ok: false, cacheHit: false,
+                         promptTokens: 0, completionTokens: 0, totalTokens: 0, costUSD: 0, latencyMs: ms, error: wrapped.localizedDescription)
+            throw wrapped
+        }
     }
 }

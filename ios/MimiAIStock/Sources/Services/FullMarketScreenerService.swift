@@ -146,6 +146,15 @@ public struct FullScreenOutcome {
     public let stage1Count: Int
     public let error: String
     public let diagnostics: ScoringDiagnosticsSummary
+    // V2 全市场六策略 + 五层漏斗 + 潜力池 + 安心买入 + 市场环境
+    public var coverageReport: ScanCoverageReport? = nil
+    public var strategyHitsByCode: [String: [StrategyHit]] = [:]
+    public var experimentalScores: [String: ExperimentalScoreResult] = [:]
+    public var potentialPool: [PotentialStockItem] = []
+    public var safeBuyAssessments: [SafeBuyAssessment] = []
+    public var funnelSummary: FunnelSummary? = nil
+    public var marketEnvV2: MarketEnvV2Result? = nil
+    public var stockV2Metrics: [String: StockV2Metrics] = [:]
 }
 
 /// 全市场两阶段选股 + 板块热点 + 自动驾驶观察名单服务（对应 strategies/screener.py + sectors.py）
@@ -193,6 +202,11 @@ public final class FullMarketScreenerService {
         // 3. 拉取全市场快照（东财主力 -> 新浪备用）
         progress?(0, 100, "正在获取全市场行情快照...")
         let spotRes = await repo.provider.spotAll(isTradingDay: isTD)
+        let marketEnvV2 = MarketEnvironmentV2Analyzer.evaluate(
+            indices: idxRes.items,
+            hotSectors: scoredSectors,
+            spotQuotes: spotRes.items
+        )
         guard spotRes.ok && !spotRes.items.isEmpty else {
             let errStr = spotRes.error.isEmpty ? "全市场行情获取失败" : spotRes.error
             let diag = ScoringDiagnosticsSummary.build(
@@ -200,15 +214,24 @@ public final class FullMarketScreenerService {
                 candidates: [], formalPickCount: 0,
                 hasSectorData: !scoredSectors.isEmpty, hasIndustryMap: false, fallbackError: errStr
             )
+            let emptyCov = ScanCoverageReport(
+                tradeDate: td, totalMarketCount: 0, scannedSuccessCount: 0,
+                failedCount: 0, delayedCount: 0, missingDataCount: 0,
+                filteredCount: 0, finalCandidateCount: 0,
+                dataSource: spotRes.source, dataStatus: spotRes.statusLabel, updatedAt: spotRes.fetchedAt
+            )
             return FullScreenOutcome(
                 tradeDate: td, candidates: [], finalPicks: [], hotSectors: scoredSectors,
                 regime: regime, watchlist: [], watchlistMessage: "全市场行情获取失败",
                 source: spotRes.source, dataType: spotRes.dataType, scannedCount: 0, stage1Count: 0,
-                error: errStr, diagnostics: diag
+                error: errStr, diagnostics: diag,
+                coverageReport: emptyCov, marketEnvV2: marketEnvV2
             )
         }
 
         let scanned = spotRes.items.count
+        let delayedCnt = spotRes.dataType == "delayed" ? scanned : 0
+        let missingSpotCnt = spotRes.items.filter { $0.price <= 0 || $0.volume <= 0 }.count
         let filter = ScreenerFilterConfig()
 
         // ---- 阶段 1：全市场快速初筛 ----
@@ -224,17 +247,25 @@ public final class FullMarketScreenerService {
             return true
         }
 
+        let filteredOutCount = max(0, scanned - preFiltered.count)
         guard !preFiltered.isEmpty else {
             let diag = ScoringDiagnosticsSummary.build(
                 scannedCount: scanned, stage1Count: 0, validDataCount: 0, failedDataCount: 0,
                 candidates: [], formalPickCount: 0,
                 hasSectorData: !scoredSectors.isEmpty, hasIndustryMap: false
             )
+            let cov = ScanCoverageReport(
+                tradeDate: td, totalMarketCount: scanned, scannedSuccessCount: scanned - missingSpotCnt,
+                failedCount: 0, delayedCount: delayedCnt, missingDataCount: missingSpotCnt,
+                filteredCount: filteredOutCount, finalCandidateCount: 0,
+                dataSource: spotRes.source, dataStatus: spotRes.statusLabel, updatedAt: spotRes.fetchedAt
+            )
             return FullScreenOutcome(
                 tradeDate: td, candidates: [], finalPicks: [], hotSectors: scoredSectors,
                 regime: regime, watchlist: [], watchlistMessage: "初筛后无符合条件的股票，建议空仓观察",
                 source: spotRes.source, dataType: spotRes.dataType, scannedCount: scanned, stage1Count: 0,
-                error: "", diagnostics: diag
+                error: "", diagnostics: diag,
+                coverageReport: cov, marketEnvV2: marketEnvV2
             )
         }
 
@@ -266,6 +297,8 @@ public final class FullMarketScreenerService {
         }()
 
         var stockInputs: [StockInput] = []
+        var spotByCode: [String: SpotQuote] = [:]
+        var barsByCode: [String: [DailyBar]] = [:]
         var failedDataCount = 0
         for (idx, q) in stage1.enumerated() {
             progress?(idx + 1, stage1.count, "正在分析 \(q.code) \(q.name) (\(idx + 1)/\(stage1.count))")
@@ -283,6 +316,9 @@ public final class FullMarketScreenerService {
                 ))
             }
             let sec = industryMap[q.code] ?? ""
+            let normCode = MarketRules.normalizeCode(q.code)
+            spotByCode[normCode] = q
+            barsByCode[normCode] = bars
             stockInputs.append(StockInput(
                 code: q.code, name: q.name, sector: sec,
                 sectorRank: hotRankMap[sec], bars: bars
@@ -291,6 +327,84 @@ public final class FullMarketScreenerService {
 
         let selResult = StockSelectionEngine.select(stocks: stockInputs, filter: filter)
         let actualDate = selResult.candidates.first?.tradeDate ?? td
+
+        // V2: 六大策略并行评估 + 实验评分 + 潜力股观察池 + 安心买入 + 五层漏斗
+        var strategyHitsByCode: [String: [StrategyHit]] = [:]
+        var expScores: [String: ExperimentalScoreResult] = [:]
+        var potentialList: [PotentialStockItem] = []
+        var safeBuyList: [SafeBuyAssessment] = []
+        var v2MetricsMap: [String: StockV2Metrics] = [:]
+        var signalSaveItems: [(code: String, name: String, price: Double, stopLoss: Double, takeProfit: Double, hits: [StrategyHit])] = []
+        var hotPctMap: [String: Double] = [:]
+        for s in scoredSectors { hotPctMap[s.name] = s.pctChg }
+
+        for c in selResult.candidates {
+            guard let bars = barsByCode[c.code],
+                  let lastInd = TechnicalIndicators.compute(bars: bars).last else { continue }
+            let sr = hotRankMap[c.sector]
+            let sp = hotPctMap[c.sector]
+            let hits = SixStrategyEngine.evaluate(
+                indicatorBar: lastInd, sectorRank: sr, sectorPct: sp, hasActiveFlowData: false
+            )
+            strategyHitsByCode[c.code] = hits
+            if !hits.isEmpty {
+                signalSaveItems.append((c.code, c.name, c.close, c.tradePlan.stopLoss, c.tradePlan.takeProfit, hits))
+            }
+            let rs20 = lastInd.ret20 ?? 0.0
+            expScores[c.code] = ExperimentalScorerV2.score(indicatorBar: lastInd, sectorRank: sr, rs20d: rs20)
+
+            if let pot = PotentialPoolEngine.evaluate(indicatorBar: lastInd, code: c.code, name: c.name, sectorRank: sr, rs20d: rs20) {
+                potentialList.append(pot)
+            }
+            let isDelist = c.name.contains("退")
+            let sb = SafeBuyResearchEngine.assess(
+                code: c.code, name: c.name, indicatorBar: lastInd, tradePlan: c.tradePlan,
+                sectorRank: sr, rsDiffPct: rs20, hasMajorRisk: isDelist,
+                majorRiskNote: isDelist ? "存在退市风险警示" : ""
+            )
+            safeBuyList.append(sb)
+
+            let pct10: Double? = bars.count > 10 && bars[bars.count - 11].close > 0
+                ? ((bars.last!.close / bars[bars.count - 11].close - 1.0) * 10000.0).rounded() / 100.0
+                : nil
+            let q = spotByCode[c.code]
+            let limStat: String
+            if c.pctChg >= 9.8 { limStat = "涨停" }
+            else if c.pctChg <= -9.8 { limStat = "跌停" }
+            else { limStat = "正常" }
+            v2MetricsMap[c.code] = StockV2Metrics(
+                code: c.code, name: c.name, sector: c.sector, sectorRank: sr,
+                close: c.close, pctChg: c.pctChg, amount: c.amount, volume: lastInd.bar.volume,
+                turnover: q?.turnover ?? lastInd.bar.turnover,
+                volumeRatio: q?.volumeRatio ?? lastInd.volRatio5,
+                floatMv: q?.floatMv,
+                pct5d: lastInd.ret5, pct10d: pct10, pct20d: lastInd.ret20,
+                ma5: lastInd.ma5, ma10: lastInd.ma10, ma20: lastInd.ma20, ma60: lastInd.ma60,
+                high20Prev: lastInd.high20Prev,
+                isST: MarketRules.isST(name: c.name),
+                isSuspended: lastInd.bar.volume <= 0,
+                isDelistingRisk: isDelist,
+                limitStatus: limStat
+            )
+        }
+
+        _ = SixStrategyEngine.saveSignals(db: db, tradeDate: actualDate, items: signalSaveItems, marketRegime: marketEnvV2.regimeLabel)
+        PotentialPoolEngine.savePool(db: db, tradeDate: actualDate, items: potentialList)
+        SafeBuyResearchEngine.saveAssessments(db: db, tradeDate: actualDate, list: safeBuyList)
+        let top5Cands = Array(selResult.candidates.prefix(5))
+        let funnelSummary = FiveLayerFunnel.record(
+            db: db, tradeDate: actualDate, totalMarket: scanned,
+            screenedCandidates: selResult.candidates, strategyHitsByCode: strategyHitsByCode,
+            top5: top5Cands, formalPicks: selResult.finalPicks
+        )
+        let covReport = ScanCoverageReport(
+            tradeDate: actualDate, totalMarketCount: scanned,
+            scannedSuccessCount: max(0, scanned - missingSpotCnt - failedDataCount),
+            failedCount: failedDataCount, delayedCount: delayedCnt,
+            missingDataCount: missingSpotCnt + failedDataCount,
+            filteredCount: filteredOutCount, finalCandidateCount: selResult.candidates.count,
+            dataSource: spotRes.source, dataStatus: spotRes.statusLabel, updatedAt: spotRes.fetchedAt
+        )
 
         // 落库 candidates 表
         if !selResult.candidates.isEmpty {
@@ -349,7 +463,15 @@ public final class FullMarketScreenerService {
             scannedCount: scanned,
             stage1Count: stage1.count,
             error: "",
-            diagnostics: diag
+            diagnostics: diag,
+            coverageReport: covReport,
+            strategyHitsByCode: strategyHitsByCode,
+            experimentalScores: expScores,
+            potentialPool: potentialList,
+            safeBuyAssessments: safeBuyList,
+            funnelSummary: funnelSummary,
+            marketEnvV2: marketEnvV2,
+            stockV2Metrics: v2MetricsMap
         )
     }
 }

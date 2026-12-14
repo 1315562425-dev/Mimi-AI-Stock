@@ -23,6 +23,7 @@ final class AppViewModel: ObservableObject {
     let top5Analyzer: Top5WatchAnalysisService?
     let radarService: IntradayRadarService?
     let arenaService: AIModelArenaService?
+    let jointOrchestrator: JointResearchOrchestrator?
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -147,6 +148,20 @@ final class AppViewModel: ObservableObject {
     @Published var weeklyReport: WeeklyButlerReport? = nil
     @Published var postCloseStatusText: String = ""
 
+    // V2 全市场六策略 + 五层漏斗 + 潜力池 + 安心买入 + 三大模型联合投研
+    @Published var coverageReport: ScanCoverageReport? = nil
+    @Published var strategyHitsByCode: [String: [StrategyHit]] = [:]
+    @Published var experimentalScores: [String: ExperimentalScoreResult] = [:]
+    @Published var potentialPool: [PotentialStockItem] = []
+    @Published var safeBuyAssessments: [SafeBuyAssessment] = []
+    @Published var funnelSummary: FunnelSummary? = nil
+    @Published var marketEnvV2: MarketEnvV2Result? = nil
+    @Published var stockV2Metrics: [String: StockV2Metrics] = [:]
+    @Published var strategyPerfStats: [StrategyPerformanceStats] = []
+    @Published var jointReports: [String: JointResearchReport] = [:]
+    @Published var isRunningJointResearch: Bool = false
+    @Published var providerMetricsSummary: ProviderMetricsSummary? = nil
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -195,6 +210,7 @@ final class AppViewModel: ObservableObject {
             self.top5Analyzer = top5Svc
             self.radarService = radarSvc
             self.arenaService = arenaSvc
+            self.jointOrchestrator = JointResearchOrchestrator(db: database, aiManager: ds.providerManager)
             self.selectedHoldingAccountTab = (try? database.getKV("selected_holding_account_tab")) ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
@@ -225,6 +241,7 @@ final class AppViewModel: ObservableObject {
             self.top5Analyzer = nil
             self.radarService = nil
             self.arenaService = nil
+            self.jointOrchestrator = nil
             self.initError = error.localizedDescription
         }
     }
@@ -285,6 +302,17 @@ final class AppViewModel: ObservableObject {
         formalPicks = Array(outcome.watchlist.filter { $0.score >= 80.0 }.prefix(5))
         backupPicks = outcome.watchlist.filter { $0.score >= 75.0 && $0.score < 80.0 }
         screeningDiagnostics = outcome.diagnostics
+        coverageReport = outcome.coverageReport
+        strategyHitsByCode = outcome.strategyHitsByCode
+        experimentalScores = outcome.experimentalScores
+        potentialPool = outcome.potentialPool
+        safeBuyAssessments = outcome.safeBuyAssessments
+        funnelSummary = outcome.funnelSummary
+        marketEnvV2 = outcome.marketEnvV2
+        stockV2Metrics = outcome.stockV2Metrics
+        if let db {
+            strategyPerfStats = SixStrategyEngine.performanceStats(db: db)
+        }
         marketEnvReport = MarketEnvironmentService.evaluate(
             indices: automation?.indices ?? [],
             regime: outcome.regime,
@@ -344,6 +372,9 @@ final class AppViewModel: ObservableObject {
                 refreshDeepSeekState()
                 refreshButlerAndArena()
             }
+
+            // V2: Top5 自动联合投研（按当前启用模型数量自动适配 3/2/1/0 模型）
+            await runTop5JointResearch(candidates: Array(outcome.candidates.prefix(5)), outcome: outcome, forceRefresh: false)
 
             // 仅对正式精选（≥80分）自动同步 DeepSeek 卡片缓存
             if let ds = deepSeek, ds.hasAPIKey(), ds.loadConfig().autoAnalyzeFormalPicks, !formalPicks.isEmpty {
@@ -854,6 +885,102 @@ final class AppViewModel: ObservableObject {
         guard let aiManager else { return }
         multiAIConfig = aiManager.loadConfig()
         multiAIStatuses = AIModelKind.allCases.map { aiManager.providerStatus(for: $0) }
+        providerMetricsSummary = aiManager.metricsSummary()
+    }
+
+    func runTop5JointResearch(candidates: [SelectedCandidate]? = nil, outcome: FullScreenOutcome? = nil, forceRefresh: Bool = false) async {
+        guard let jointOrchestrator else { return }
+        let topList: [SelectedCandidate]
+        if let candidates {
+            topList = Array(candidates.prefix(5))
+        } else {
+            // 从 watchlist 构造或使用已有 smartTradePlans
+            return
+        }
+        guard !topList.isEmpty else { return }
+        isRunningJointResearch = true
+        defer {
+            isRunningJointResearch = false
+            refreshMultiAIState()
+        }
+        let envLabel = outcome?.marketEnvV2?.regimeLabel ?? (marketEnvV2?.regimeLabel ?? "未知")
+        let dataSrc = outcome?.source ?? "行情快照"
+        let dataTs = outcome?.coverageReport?.updatedAt ?? todayString
+        for c in topList {
+            let m = stockV2Metrics[c.code]
+            let plan = smartTradePlans[c.code]
+            let ctx = JointResearchStockContext(
+                code: c.code,
+                name: c.name,
+                tradeDate: c.tradeDate,
+                price: c.close,
+                pctChg: c.pctChg,
+                amount: c.amount,
+                sector: c.sector,
+                quantScore: c.scoreDetail.score,
+                quantConclusion: c.scoreDetail.score >= 80.0 ? "正式精选候选" : (c.scoreDetail.noBuyReason.isEmpty ? "重点观察" : c.scoreDetail.noBuyReason),
+                marketEnv: envLabel,
+                maStructure: String(format: "MA5 %.2f / MA10 %.2f / MA20 %.2f / MA60 %.2f", m?.ma5 ?? 0, m?.ma10 ?? 0, m?.ma20 ?? 0, m?.ma60 ?? 0),
+                volRatio: String(format: "%.2f", m?.volumeRatio ?? 1.0),
+                turnover: m?.turnover.map { String(format: "%.2f%%", $0) } ?? "--",
+                relativeStrength: m?.pct20d.map { String(format: "20日 %+.2f%%", $0) } ?? "--",
+                entryLow: plan?.entryLow ?? c.tradePlan.entryLow,
+                entryHigh: plan?.entryHigh ?? c.tradePlan.entryHigh,
+                pullbackPrice: plan?.pullbackBuyPrice ?? c.tradePlan.entryLow,
+                breakoutPrice: plan?.breakoutBuyPrice ?? c.tradePlan.entryHigh,
+                stopLoss: plan?.stopLoss ?? c.tradePlan.stopLoss,
+                takeProfit1: plan?.takeProfit1 ?? c.tradePlan.takeProfit,
+                takeProfit2: plan?.takeProfit2 ?? (c.close + max(0.01, c.close - c.tradePlan.stopLoss) * 3.0),
+                rewardRisk: plan?.rewardRisk ?? c.tradePlan.rewardRisk,
+                suggestedQty: plan?.suggestedQty ?? c.tradePlan.suggestedQty,
+                invalidCondition: plan?.invalidCondition ?? String(format: "跌破 %.2f", c.tradePlan.stopLoss),
+                dataSource: dataSrc,
+                dataTimestamp: dataTs
+            )
+            let rep = await jointOrchestrator.researchStock(context: ctx, forceRefresh: forceRefresh)
+            jointReports[c.code] = rep
+        }
+    }
+
+    func rerunJointResearch(for item: WatchlistItem, forceRefresh: Bool = true) async {
+        guard let jointOrchestrator else { return }
+        isRunningJointResearch = true
+        defer {
+            isRunningJointResearch = false
+            refreshMultiAIState()
+        }
+        let m = stockV2Metrics[item.code]
+        let plan = smartTradePlans[item.code]
+        let ctx = JointResearchStockContext(
+            code: item.code,
+            name: item.name,
+            tradeDate: todayString,
+            price: item.close,
+            pctChg: item.pctChg,
+            amount: m?.amount ?? 0,
+            sector: item.sector,
+            quantScore: item.score,
+            quantConclusion: item.score >= 80.0 ? "正式精选候选" : "重点观察",
+            marketEnv: marketEnvV2?.regimeLabel ?? "未知",
+            maStructure: String(format: "MA5 %.2f / MA10 %.2f / MA20 %.2f / MA60 %.2f", m?.ma5 ?? 0, m?.ma10 ?? 0, m?.ma20 ?? 0, m?.ma60 ?? 0),
+            volRatio: String(format: "%.2f", m?.volumeRatio ?? 1.0),
+            turnover: m?.turnover.map { String(format: "%.2f%%", $0) } ?? "--",
+            relativeStrength: m?.pct20d.map { String(format: "20日 %+.2f%%", $0) } ?? "--",
+            entryLow: plan?.entryLow ?? item.entryLow,
+            entryHigh: plan?.entryHigh ?? item.entryHigh,
+            pullbackPrice: plan?.pullbackBuyPrice ?? item.entryLow,
+            breakoutPrice: plan?.breakoutBuyPrice ?? item.entryHigh,
+            stopLoss: plan?.stopLoss ?? item.stopLoss,
+            takeProfit1: plan?.takeProfit1 ?? item.takeProfit,
+            takeProfit2: plan?.takeProfit2 ?? (item.close + max(0.01, item.close - item.stopLoss) * 3.0),
+            rewardRisk: plan?.rewardRisk ?? 2.0,
+            suggestedQty: plan?.suggestedQty ?? 100,
+            invalidCondition: plan?.invalidCondition ?? String(format: "跌破 %.2f", item.stopLoss),
+            dataSource: coverageReport?.dataSource ?? "行情快照",
+            dataTimestamp: coverageReport?.updatedAt ?? todayString
+        )
+        let rep = await jointOrchestrator.researchStock(context: ctx, forceRefresh: forceRefresh)
+        jointReports[item.code] = rep
     }
 
     func saveMultiAIKey(_ key: String, for kind: AIModelKind) -> Bool {

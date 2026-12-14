@@ -91,9 +91,25 @@ struct StockScreenerView: View {
                             }
                         }
 
-                        Text("规则：正式精选需 ≥80 分（最多 5 只，不达标允许空仓）；DeepSeek 仅做独立分析，不改量化评分与止损。")
+                        Text("规则：正式精选需 ≥80 分（最多 5 只，不达标允许空仓）；AI 独立投研与量化评分分离。")
                             .font(.caption2)
                             .foregroundColor(MimiTheme.textMuted)
+
+                        NavigationLink {
+                            QuantV2HubView(vm: vm)
+                        } label: {
+                            HStack {
+                                Label("全市场漏斗 / 六策略 / 安心买入 / 联合投研", systemImage: "square.grid.2x2.fill")
+                                    .font(.caption.bold())
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                            }
+                            .padding(8)
+                            .background(MimiTheme.bgMain)
+                            .foregroundColor(MimiTheme.accentBlue)
+                            .cornerRadius(8)
+                        }
                     }
                     .cardStyle()
 

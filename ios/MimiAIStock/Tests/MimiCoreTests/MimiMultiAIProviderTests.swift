@@ -83,6 +83,9 @@ final class MimiMultiAIProviderTests: XCTestCase {
         _ = mgr.saveAPIKey("sk-deepseek-3333", for: .deepseek)
 
         var cfg = MultiAIConfig()
+        cfg.enabledProviders[AIModelKind.openai.rawValue] = true
+        cfg.enabledProviders[AIModelKind.gemini.rawValue] = true
+        cfg.enabledProviders[AIModelKind.deepseek.rawValue] = true
         cfg.primary = .openai
         cfg.fallbackOrder = [.gemini, .deepseek]
         cfg.autoFailover = true
@@ -128,6 +131,8 @@ final class MimiMultiAIProviderTests: XCTestCase {
         _ = mgr.saveAPIKey("sk-deepseek-3333", for: .deepseek)
 
         var cfg = MultiAIConfig()
+        cfg.enabledProviders[AIModelKind.openai.rawValue] = true
+        cfg.enabledProviders[AIModelKind.deepseek.rawValue] = true
         cfg.primary = .openai
         cfg.fallbackOrder = [.deepseek]
         cfg.autoFailover = true
@@ -194,7 +199,7 @@ final class MimiMultiAIProviderTests: XCTestCase {
         XCTAssertTrue(modelSt.isFlashAvailable)
         XCTAssertFalse(modelSt.isProAvailable)
 
-        // 2. User selects deepseek-v4-pro, but Top5 forces Flash standard AND Complex routes honestly to Flash
+        // 2. User selects deepseek-v4-pro while /models says Pro offline -> MUST NOT auto-downgrade to Flash
         var cfg = mgr.loadConfig()
         cfg.primary = .deepseek
         cfg.modelIds[AIModelKind.deepseek.rawValue] = "deepseek-v4-pro"
@@ -203,40 +208,53 @@ final class MimiMultiAIProviderTests: XCTestCase {
         cfg.standardMaxTokens = 900
         mgr.saveConfig(cfg)
 
+        do {
+            _ = try await mgr.generateJSON(systemPrompt: "sys", userPrompt: "usr", complexity: .standardTop5)
+            XCTFail("Pro不可用时禁止静默降级Flash，应显式报错")
+        } catch let err as AIProviderError {
+            XCTAssertTrue(err.localizedDescription.contains("禁止静默降级"))
+        }
+
+        // 3. When /models confirms deepseek-v4-pro is available, both Top5 & Complex use Pro
+        tr.getHandler = { _, _ in
+            let json = #"{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}"#
+            return (Data(json.utf8), 200)
+        }
+        let proSt = await mgr.checkDeepSeekOfficialModels()
+        XCTAssertTrue(proSt.isProAvailable)
+
         var lastPayload: [String: Any] = [:]
         tr.handler = { _, _, body in
             lastPayload = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
-            let json = #"{"model":"deepseek-flash","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":100,"completion_tokens":80,"completion_tokens_details":{"reasoning_tokens":30},"total_tokens":180}}"#
+            let json = #"{"model":"deepseek-v4-pro","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":100,"completion_tokens":80,"completion_tokens_details":{"reasoning_tokens":30},"total_tokens":180}}"#
             return (Data(json.utf8), 200)
         }
 
-        // Top5 standard -> Flash, no reasoning_effort, max_tokens == 900
         let rTop5 = try await mgr.generateJSON(
             systemPrompt: "sys", userPrompt: "usr",
             complexity: .standardTop5, allowDeepThinking: false
         )
-        XCTAssertEqual(rTop5.usedModelId, "deepseek-flash")
+        XCTAssertEqual(rTop5.usedModelId, "deepseek-v4-pro")
         XCTAssertEqual(rTop5.thinkingMode, .standard)
-        XCTAssertTrue(rTop5.wasRoutedToFlash)
+        XCTAssertFalse(rTop5.wasRoutedToFlash)
         XCTAssertEqual(lastPayload["max_tokens"] as? Int, 900)
         XCTAssertNil(lastPayload["reasoning_effort"])
 
-        // Complex single stock -> deepThinking enabled, reasoning_effort == "medium", max_tokens == 2000, routed honestly to Flash
         let rComplex = try await mgr.generateJSON(
             systemPrompt: "sys", userPrompt: "usr",
             complexity: .complexSingleStock, allowDeepThinking: true
         )
-        XCTAssertEqual(rComplex.usedModelId, "deepseek-flash")
+        XCTAssertEqual(rComplex.usedModelId, "deepseek-v4-pro")
         XCTAssertEqual(rComplex.thinkingMode, .deepThinking)
         XCTAssertEqual(rComplex.reasoningTokens, 30)
         XCTAssertGreaterThan(rComplex.estimatedCostUSD, 0.0)
         XCTAssertEqual(lastPayload["max_tokens"] as? Int, 2000)
         XCTAssertEqual(lastPayload["reasoning_effort"] as? String, "medium")
 
-        // Deprecated deepseek-chat is never sent
+        // Deprecated deepseek-chat is mapped to deepseek-v4-pro
         cfg.modelIds[AIModelKind.deepseek.rawValue] = "deepseek-chat"
         mgr.saveConfig(cfg)
         let rDep = try await mgr.generateJSON(systemPrompt: "sys", userPrompt: "usr")
-        XCTAssertEqual(rDep.requestedModelId, "deepseek-flash")
+        XCTAssertEqual(rDep.requestedModelId, "deepseek-v4-pro")
     }
 }
