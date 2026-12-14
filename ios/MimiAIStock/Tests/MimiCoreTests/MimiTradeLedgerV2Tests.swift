@@ -168,8 +168,8 @@ final class MimiTradeLedgerV2Tests: XCTestCase {
         // 写入旧版 user_trade_actions 记录
         try db.execute(
             """
-            INSERT INTO user_trade_actions(holding_id, code, name, action, price, qty, fees, trade_date, notes, created_at, account_type, trade_time)
-            VALUES(1, '600519', '贵州茅台', 'buy', 1500.0, 100, 37.5, '2026-12-01', '旧库记录', '2026-12-01 10:00:00', 'live', '10:00:00')
+            INSERT INTO user_trade_actions(holding_id, ts, trade_date, code, name, action_type, price, qty, fees, reason, account_type, trade_time)
+            VALUES(1, '2026-12-01 10:00:00', '2026-12-01', '600519', '贵州茅台', 'buy', 1500.0, 100, 37.5, '旧库记录', 'live', '10:00:00')
             """,
             params: []
         )

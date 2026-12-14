@@ -269,14 +269,14 @@ public final class TradeLedgerService {
                     let acct = (r["account_type"] as? String) == "live" ? "live" : "paper"
                     let code = MarketRules.normalizeCode((r["code"] as? String) ?? "")
                     let name = (r["name"] as? String) ?? code
-                    let sideRaw = ((r["action"] as? String) ?? "buy").lowercased()
+                    let sideRaw = ((r["action_type"] as? String) ?? (r["action"] as? String) ?? "buy").lowercased()
                     let side = sideRaw.contains("sell") || sideRaw.contains("卖") ? "sell" : "buy"
                     let price = (r["price"] as? Double) ?? 0.0
                     let qty = Int((r["qty"] as? Int64) ?? 0)
                     let fees = (r["fees"] as? Double) ?? 0.0
                     let td = (r["trade_date"] as? String) ?? now.prefix(10).description
                     let tt = (r["trade_time"] as? String) ?? "09:30:00"
-                    let notes = (r["notes"] as? String) ?? ""
+                    let notes = (r["reason"] as? String) ?? (r["notes"] as? String) ?? ""
                     guard !code.isEmpty, price > 0, qty > 0 else { continue }
                     let amt = dbl(round2(d(price) * Decimal(qty)))
                     try exec(
