@@ -688,9 +688,10 @@ public final class TradeLedgerService {
         // 先加载期初库存（如从实盘复制的期初持仓或手动补录的期初库存，不伪装成当天真实成交）
         let openings = fetchOpeningPositions(accountType: accountType, includeDeleted: false)
         for op in openings {
+            let normCode = MarketRules.normalizeCode(op.code)
             let costTot = round2(d(op.costPrice) * Decimal(op.qty))
             openingCostDec += costTot
-            var st = posMap[op.code] ?? LotPositionState(code: op.code, name: op.name)
+            var st = posMap[normCode] ?? LotPositionState(code: normCode, name: op.name)
             if st.firstBuyDate.isEmpty || op.entryDate < st.firstBuyDate { st.firstBuyDate = op.entryDate }
             st.qty += op.qty
             st.costTotal = round2(st.costTotal + costTot)
@@ -699,7 +700,7 @@ public final class TradeLedgerService {
             if op.takeProfit > 0 { st.takeProfit = op.takeProfit }
             if st.buyReason.isEmpty { st.buyReason = op.sourceNote }
             st.lastPrice = op.costPrice
-            posMap[op.code] = st
+            posMap[normCode] = st
         }
         var realizedTotalDec = Decimal(0)
         var computedRecords: [TradeLedgerRecord] = []
@@ -711,21 +712,22 @@ public final class TradeLedgerService {
         var dailyTotalMap: [String: Decimal] = [:]
 
         for rec in sorted {
+            let recCode = MarketRules.normalizeCode(rec.code)
             let priceDec = d(rec.price)
             let qtyDec = Decimal(rec.qty)
             let amtDec = round2(priceDec * qtyDec)
             let feesDec = round2(d(rec.totalFees))
-            var ps = perStockMap[rec.code] ?? (rec.name, 0, 0, Decimal(0), 0)
+            var ps = perStockMap[recCode] ?? (rec.name, 0, 0, Decimal(0), 0)
 
             if rec.side == .buy {
                 let totalCost = amtDec + feesDec
                 if cashDec < totalCost {
                     throw TradeLedgerError.insufficientCash(
-                        String(format: "%@ 买入 %@ 需资金 ¥%.2f，当前可用现金仅 ¥%.2f", rec.tradeDate, rec.code, dbl(totalCost), dbl(cashDec))
+                        String(format: "%@ 买入 %@ 需资金 ¥%.2f，当前可用现金仅 ¥%.2f", rec.tradeDate, recCode, dbl(totalCost), dbl(cashDec))
                     )
                 }
                 cashDec = round2(cashDec - totalCost)
-                var st = posMap[rec.code] ?? LotPositionState(code: rec.code, name: rec.name)
+                var st = posMap[recCode] ?? LotPositionState(code: recCode, name: rec.name)
                 if st.firstBuyDate.isEmpty { st.firstBuyDate = rec.tradeDate }
                 st.qty += rec.qty
                 st.costTotal = round2(st.costTotal + totalCost)
@@ -734,23 +736,23 @@ public final class TradeLedgerService {
                 if rec.takeProfit > 0 { st.takeProfit = rec.takeProfit }
                 if !rec.reason.isEmpty { st.buyReason = rec.reason }
                 st.lastPrice = rec.price
-                posMap[rec.code] = st
+                posMap[recCode] = st
 
                 ps.buys += 1
-                perStockMap[rec.code] = ps
+                perStockMap[recCode] = ps
                 computedRecords.append(rec)
             } else {
-                guard var st = posMap[rec.code], st.qty >= rec.qty else {
-                    let curQty = posMap[rec.code]?.qty ?? 0
+                guard var st = posMap[recCode], st.qty >= rec.qty else {
+                    let curQty = posMap[recCode]?.qty ?? 0
                     throw TradeLedgerError.insufficientPosition(
-                        "\(rec.tradeDate) 卖出 \(rec.code) \(rec.qty) 股失败：当时仅持有 \(curQty) 股"
+                        "\(rec.tradeDate) 卖出 \(recCode) \(rec.qty) 股失败：当时仅持有 \(curQty) 股"
                     )
                 }
                 // A 股 T+1 校验：买入日期必须严格早于卖出日期
                 let t1Avail = st.buyLots.filter { $0.date < rec.tradeDate }.reduce(0) { $0 + $1.qty }
                 if t1Avail < rec.qty {
                     throw TradeLedgerError.tPlusOneViolation(
-                        "\(rec.tradeDate) 卖出 \(rec.code) \(rec.qty) 股违反 T+1 规则：当日可卖仅 \(t1Avail) 股"
+                        "\(rec.tradeDate) 卖出 \(recCode) \(rec.qty) 股违反 T+1 规则：当日可卖仅 \(t1Avail) 股"
                     )
                 }
 
@@ -777,9 +779,9 @@ public final class TradeLedgerService {
                 if st.qty == 0 {
                     let hd = daysBetween(st.firstBuyDate, rec.tradeDate)
                     holdDaysList.append(max(1, hd))
-                    posMap.removeValue(forKey: rec.code)
+                    posMap.removeValue(forKey: recCode)
                 } else {
-                    posMap[rec.code] = st
+                    posMap[recCode] = st
                 }
 
                 sellPnls.append(pnlDec)
@@ -793,7 +795,7 @@ public final class TradeLedgerService {
                 ps.sells += 1
                 ps.pnl = round2(ps.pnl + pnlDec)
                 if pnlDec > 0 { ps.wins += 1 }
-                perStockMap[rec.code] = ps
+                perStockMap[recCode] = ps
 
                 let updatedRec = TradeLedgerRecord(
                     id: rec.id, accountType: rec.accountType, code: rec.code, name: rec.name,

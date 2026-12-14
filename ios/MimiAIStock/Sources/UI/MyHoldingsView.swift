@@ -101,6 +101,7 @@ struct MyHoldingsView: View {
             .background(MimiTheme.bgMain.ignoresSafeArea())
             .navigationTitle("我的持仓")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { vm.refreshTradeLedgers() }
             .task {
                 await vm.refreshHoldingQuotes(forceRefresh: false)
             }

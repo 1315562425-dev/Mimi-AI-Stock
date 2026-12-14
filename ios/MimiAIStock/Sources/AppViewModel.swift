@@ -770,7 +770,8 @@ final class AppViewModel: ObservableObject {
     // MARK: - 持仓不复权实时现价刷新
     func refreshHoldingQuotes(forceRefresh: Bool = false) async {
         guard let repo else { return }
-        let codes = Array(Set(userHoldings.map(\.code) + paperPositions.map(\.code)))
+        let paperCodes = paperLedgerOutcome?.positions.map(\.code) ?? paperPositions.map(\.code)
+        let codes = Array(Set(userHoldings.map(\.code) + paperCodes))
         guard !codes.isEmpty else {
             holdingQuoteStatusText = "暂无持仓需要刷新"
             return
@@ -801,6 +802,7 @@ final class AppViewModel: ObservableObject {
             }
         }
         refreshBatchCState()
+        refreshTradeLedgers()
     }
 
     func rebuildHoldingCenterState() {
@@ -808,16 +810,26 @@ final class AppViewModel: ObservableObject {
         var paperItems: [UnifiedHoldingItem] = []
         var liveItems: [UnifiedHoldingItem] = []
 
-        for p in paperPositions {
+        // 唯一模拟账户数据源：paperLedgerOutcome（与模拟交易页面完全一致）
+        let unifiedPaperPositions = paperLedgerOutcome?.positions ?? []
+        for (idx, p) in unifiedPaperPositions.enumerated() {
             let qEntry = latestHoldingQuotes[p.code]
+            let fallbackQuote: SpotQuote? = qEntry?.quote ?? (p.lastPrice > 0 ? SpotQuote(
+                code: p.code, name: p.name, price: p.lastPrice, pctChg: p.todayChangePct, change: 0,
+                volume: 0, amount: 0, high: p.lastPrice, low: p.lastPrice, open: p.lastPrice, prevClose: p.lastPrice,
+                volumeRatio: nil, turnover: nil, pe: nil, pb: nil, totalMv: nil, floatMv: nil
+            ) : nil)
             paperItems.append(holdingCenter.evaluateUnifiedPosition(
-                holdingId: p.tradeId, sourceKind: "paper",
+                holdingId: Int64(idx + 1), sourceKind: "paper",
                 code: p.code, name: p.name, qty: p.qty, availQty: p.availQty, frozenQty: max(0, p.qty - p.availQty),
-                costPrice: p.costPrice, fees: 0.0, stopLoss: p.stopLoss, takeProfit1: p.takeProfit, takeProfit2: MarketRules.roundPrice(p.takeProfit * 1.05),
-                buyDate: p.buyDate, buyTime: "09:30:00", buyReason: "模拟账户自动/手动买入",
-                quote: qEntry?.quote, bars: holdingKlines[p.code] ?? [], sectorRank: nil,
+                costPrice: p.costPrice, fees: 0.0, stopLoss: p.stopLoss,
+                takeProfit1: p.takeProfit,
+                takeProfit2: p.takeProfit > 0 ? MarketRules.roundPrice(p.takeProfit * 1.05) : 0.0,
+                buyDate: p.buyDate, buyTime: "09:30:00",
+                buyReason: p.buyReason.isEmpty ? "模拟账户持仓" : p.buyReason,
+                quote: fallbackQuote, bars: holdingKlines[p.code] ?? [], sectorRank: nil,
                 currentDate: todayString,
-                dataSource: qEntry?.source ?? "未连接", updatedAt: qEntry?.updatedAt ?? "--", dataStatus: qEntry?.statusLabel ?? "待刷新"
+                dataSource: qEntry?.source ?? "账本重算", updatedAt: qEntry?.updatedAt ?? todayString, dataStatus: qEntry?.statusLabel ?? "已同步"
             ))
         }
 
@@ -845,14 +857,39 @@ final class AppViewModel: ObservableObject {
         liveAvailableCash = capCfg.availableCash
         let liveRealized = userActions.compactMap(\.realizedPnl).reduce(0.0, +)
 
-        let pSrc = paperItems.first?.dataSource ?? "未连接"
-        let pUpd = paperItems.first?.updatedAt ?? "--"
-        let pSt = paperItems.first?.dataStatus ?? "待刷新"
-        paperAccountOverview = holdingCenter.buildOverview(
-            accountType: "paper",
-            paperSummary: paperSummary, items: paperItems,
-            dataSource: pSrc, updatedAt: pUpd, dataStatus: pSt
-        )
+        let pSrc = paperItems.first?.dataSource ?? "账本重算"
+        let pUpd = paperItems.first?.updatedAt ?? todayString
+        let pSt = paperItems.first?.dataStatus ?? "已同步"
+        if let dash = paperLedgerOutcome?.dashboard {
+            let syncedSummary = PaperAccountSummary(
+                initialCapital: dash.initialCapital,
+                cash: dash.availableCash,
+                frozen: 0.0,
+                marketValue: dash.marketValue,
+                total: dash.totalAssets,
+                floatingPnl: dash.unrealizedPnl,
+                realizedPnl: dash.realizedPnl,
+                cumReturnPct: dash.totalReturnPct,
+                drawdownPct: dash.maxDrawdownPct,
+                maxDrawdownPct: dash.maxDrawdownPct,
+                positionCount: paperItems.count,
+                tradeCount: dash.tradeCount,
+                winRatePct: dash.winRatePct,
+                profitFactor: dash.profitFactor
+            )
+            paperAccountOverview = holdingCenter.buildOverview(
+                accountType: "paper",
+                paperSummary: syncedSummary,
+                items: paperItems,
+                dataSource: pSrc, updatedAt: pUpd, dataStatus: pSt
+            )
+        } else {
+            paperAccountOverview = holdingCenter.buildOverview(
+                accountType: "paper",
+                paperSummary: paperSummary, items: paperItems,
+                dataSource: pSrc, updatedAt: pUpd, dataStatus: pSt
+            )
+        }
 
         let lSrc = liveItems.first?.dataSource ?? "未连接"
         let lUpd = liveItems.first?.updatedAt ?? "--"
@@ -1306,6 +1343,7 @@ final class AppViewModel: ObservableObject {
         liveReviews = tradeLedger.fetchReviews(accountType: .live)
         paperSyncStatus = tradeLedger.checkSyncStatus(accountType: .paper, quotes: q, asOfDate: todayString)
         unifiedTrashItems = tradeLedger.fetchAllTrashItems()
+        rebuildHoldingCenterState()
     }
 
     @discardableResult
@@ -1338,6 +1376,7 @@ final class AppViewModel: ObservableObject {
                 quotes: currentLedgerQuotesMap(), asOfDate: todayString
             )
             if accountType == .paper { paperLedgerOutcome = res.outcome } else { liveLedgerOutcome = res.outcome }
+            refreshTradeLedgers()
             ledgerActionMessage = "\(accountType.displayName)：已记录 \(side.displayName) \(code) \(qty) 股 @ \(String(format: "%.2f", price))"
             return true
         } catch {
@@ -1353,6 +1392,7 @@ final class AppViewModel: ObservableObject {
         do {
             let outcome = try tradeLedger.updateTrade(record, quotes: currentLedgerQuotesMap(), asOfDate: todayString)
             if record.accountType == .paper { paperLedgerOutcome = outcome } else { liveLedgerOutcome = outcome }
+            refreshTradeLedgers()
             ledgerActionMessage = "\(record.accountType.displayName)：已更新成交记录并重算持仓与盈亏"
             return true
         } catch {
@@ -1372,12 +1412,11 @@ final class AppViewModel: ObservableObject {
             if record.accountType == .paper {
                 paperLedgerOutcome = outcome
                 lastDeletedPaperRecord = record
-                paperReviews = tradeLedger.fetchReviews(accountType: .paper)
             } else {
                 liveLedgerOutcome = outcome
                 lastDeletedLiveRecord = record
-                liveReviews = tradeLedger.fetchReviews(accountType: .live)
             }
+            refreshTradeLedgers()
             ledgerActionMessage = "\(record.accountType.displayName)：已删除 \(record.code) \(record.side.displayName)记录并重算账户状态"
         } catch {
             ledgerErrorMessage = "无法删除：\(error.localizedDescription)"
@@ -1395,12 +1434,11 @@ final class AppViewModel: ObservableObject {
             if record.accountType == .paper {
                 paperLedgerOutcome = outcome
                 lastDeletedPaperRecord = nil
-                paperReviews = tradeLedger.fetchReviews(accountType: .paper)
             } else {
                 liveLedgerOutcome = outcome
                 lastDeletedLiveRecord = nil
-                liveReviews = tradeLedger.fetchReviews(accountType: .live)
             }
+            refreshTradeLedgers()
             ledgerActionMessage = "\(record.accountType.displayName)：已撤销删除并恢复成交记录"
         } catch {
             ledgerErrorMessage = "无法恢复：\(error.localizedDescription)"
