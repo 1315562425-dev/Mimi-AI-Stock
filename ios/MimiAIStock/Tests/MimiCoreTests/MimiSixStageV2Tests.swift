@@ -130,12 +130,15 @@ final class MimiSixStageV2Tests: XCTestCase {
         XCTAssertEqual(stats[0].settledCount, 2)
         XCTAssertEqual(stats[0].directionAccuracyPct, 50.0, accuracy: 0.1) // preserves both win and loss
 
-        let signals = (1...6).map { i in
-            SignalHistoryRecord(
+        let signals: [SignalHistoryRecord] = (1...6).map { (i: Int) -> SignalHistoryRecord in
+            let r1: Double = (i % 2 == 0) ? 2.5 : -1.0
+            let r3: Double = (i % 2 == 0) ? 4.0 : -1.5
+            let r5: Double = (i % 2 == 0) ? 5.0 : -2.0
+            return SignalHistoryRecord(
                 id: Int64(i), tradeDate: "2026-03-0\(i)", code: "00000\(i)", name: "测试\(i)",
                 sector: "半导体", rank: i, score: 82.0, price: 10.0, entryLow: 9.9, entryHigh: 10.2,
                 stopLoss: 9.5, takeProfit: 11.0, reason: "均线多头放量突破",
-                ret1d: i % 2 == 0 ? 2.5 : -1.0, ret3d: i % 2 == 0 ? 4.0 : -1.5, ret5d: i % 2 == 0 ? 5.0 : -2.0,
+                ret1d: r1, ret3d: r3, ret5d: r5,
                 maxGain5d: 6.0, maxDd5d: -2.0, hitTp: 0, hitSl: 0, entryValid: 1, trackStatus: "settled"
             )
         }
