@@ -29,7 +29,12 @@ final class MimiV3UpgradeTests: XCTestCase {
         let db = try MimiDatabase(path: ":memory:")
         let bars = makeUptrendBars(count: 35, endClose: 20.0)
         let ind = TechnicalIndicators.compute(bars: bars).last!
-        let plan = TradePlanner.build(code: "600519", close: 20.0, atr14: ind.atr14 ?? 0.5, ma20: ind.ma20 ?? 18.5, high20Prev: ind.high20Prev ?? 19.5, availCash: 100_000, totalEquity: 100_000)
+        let plan = TradePlan(
+            refClose: 20.0, atr14: 0.5, entryLow: 19.2, entryHigh: 20.2,
+            breakoutPrice: 20.2, pullbackPrice: 19.2, stopLoss: 18.5, takeProfit: 23.0,
+            stopPct: 7.5, rewardRisk: 2.0, invalidCondition: "跌破18.5",
+            suggestedQty: 100, estimatedBuyFee: 5.0, maxPlannedLoss: 150.0
+        )
 
         let goodDetail = StockScoreDetail(
             score: 85.0, hasSignal: true, reasons: ["放量突破"], riskHints: [], noBuyReason: "",
@@ -41,8 +46,8 @@ final class MimiV3UpgradeTests: XCTestCase {
             subScores: SubScores(trend: 30, volAmt: 22, sector: 8, fundFlow: 0, pattern: 22, riskDeduct: 0),
             scoreDisclaimer: "test"
         )
-        let c1 = SelectedCandidate(rank: 1, code: "600519", name: "贵州茅台", tradeDate: "2026-12-14", close: 20.0, pctChg: 2.1, amount: 5e8, sector: "白酒", scoreDetail: goodDetail, tradePlan: plan)
-        let c2 = SelectedCandidate(rank: 2, code: "000001", name: "ST测试", tradeDate: "2026-12-14", close: 10.0, pctChg: 1.5, amount: 2e8, sector: "银行", scoreDetail: stDetail, tradePlan: plan)
+        let c1 = SelectedCandidate(rank: 1, code: "600519", name: "贵州茅台", sector: "白酒", tradeDate: "2026-12-14", close: 20.0, pctChg: 2.1, amount: 5e8, scoreDetail: goodDetail, tradePlan: plan)
+        let c2 = SelectedCandidate(rank: 2, code: "000001", name: "ST测试", sector: "银行", tradeDate: "2026-12-14", close: 10.0, pctChg: 1.5, amount: 2e8, scoreDetail: stDetail, tradePlan: plan)
 
         let entities = UnifiedStockDataCenter.build(
             tradeDate: "2026-12-14",
@@ -75,7 +80,12 @@ final class MimiV3UpgradeTests: XCTestCase {
     func testTightenedSafeBuyAndPotentialPool() {
         let bars = makeUptrendBars(count: 35, endClose: 20.0)
         let ind = TechnicalIndicators.compute(bars: bars).last!
-        let plan = TradePlan(entryLow: 18.0, entryHigh: 18.5, stopLoss: 17.0, takeProfit: 22.0, rewardRisk: 2.5, suggestedQty: 100)
+        let plan = TradePlan(
+            refClose: 20.0, atr14: 0.5, entryLow: 18.0, entryHigh: 18.5,
+            breakoutPrice: 18.5, pullbackPrice: 18.0, stopLoss: 17.0, takeProfit: 22.0,
+            stopPct: 15.0, rewardRisk: 2.5, invalidCondition: "跌破17.0",
+            suggestedQty: 100, estimatedBuyFee: 5.0, maxPlannedLoss: 300.0
+        )
 
         // 追高 + 数据过期应被禁止进入安心买入
         let chasingAssess = SafeBuyResearchEngine.assess(
@@ -135,8 +145,8 @@ final class MimiV3UpgradeTests: XCTestCase {
     // 10 & 11: 市场情绪缺失不填充假数据 & 板块热度
     func testMarketSentimentMissingBoardFeedNotFaked() {
         let quotes = [
-            SpotQuote(code: "600519", name: "贵州茅台", price: 1500, pctChg: 3.5, volume: 10000, amount: 5e9, open: 1460, high: 1510, low: 1455, prevClose: 1450, turnover: 0.5, volumeRatio: 1.2, floatMv: 1e12),
-            SpotQuote(code: "000001", name: "平安银行", price: 10.0, pctChg: -3.2, volume: 20000, amount: 2e8, open: 10.3, high: 10.4, low: 9.9, prevClose: 10.33, turnover: 0.4, volumeRatio: 0.9, floatMv: 2e11)
+            SpotQuote(code: "600519", name: "贵州茅台", price: 1500, pctChg: 3.5, change: 50.0, volume: 10000, amount: 5e9, high: 1510, low: 1455, open: 1460, prevClose: 1450, volumeRatio: 1.2, turnover: 0.5, pe: nil, pb: nil, totalMv: nil, floatMv: 1e12),
+            SpotQuote(code: "000001", name: "平安银行", price: 10.0, pctChg: -3.2, change: -0.33, volume: 20000, amount: 2e8, high: 10.4, low: 9.9, open: 10.3, prevClose: 10.33, volumeRatio: 0.9, turnover: 0.4, pe: nil, pb: nil, totalMv: nil, floatMv: 2e11)
         ]
         let sd = MarketSentimentEngine.compute(
             quotes: quotes, prevTotalTurnoverYi: 50.0,
@@ -157,16 +167,16 @@ final class MimiV3UpgradeTests: XCTestCase {
         try ledger.updateInitialCapital(accountType: .paper, newCapital: 100_000)
 
         _ = try ledger.addTrade(
-            accountType: .paper, side: .buy, code: "600519", name: "贵州茅台",
-            price: 100.0, qty: 200, tradeDate: "2026-12-10", tradeTime: "10:00:00",
+            accountType: .paper, code: "600519", name: "贵州茅台", side: .buy,
+            tradeDate: "2026-12-10", tradeTime: "10:00:00", price: 100.0, qty: 200,
             reason: "测试买入", stopLoss: 90, takeProfit: 120
         )
         _ = try ledger.addTrade(
-            accountType: .paper, side: .sell, code: "600519", name: "贵州茅台",
-            price: 110.0, qty: 100, tradeDate: "2026-12-11", tradeTime: "10:30:00",
+            accountType: .paper, code: "600519", name: "贵州茅台", side: .sell,
+            tradeDate: "2026-12-11", tradeTime: "10:30:00", price: 110.0, qty: 100,
             reason: "部分止盈"
         )
-        let outcome = try ledger.replayAccount(
+        let outcome = ledger.replayAccount(
             accountType: .paper,
             quotes: ["600519": (price: 112.0, pctChg: 1.82)],
             asOfDate: "2026-12-14"
@@ -185,7 +195,7 @@ final class MimiV3UpgradeTests: XCTestCase {
     func testWatchlistCenterMultiCategoryAndSafeRemoval() throws {
         let db = try MimiDatabase(path: ":memory:")
         let ledger = TradeLedgerService(db: db)
-        _ = try ledger.addTrade(accountType: .paper, side: .buy, code: "600519", name: "贵州茅台", price: 100.0, qty: 100, tradeDate: "2026-12-10", tradeTime: "10:00:00")
+        _ = try ledger.addTrade(accountType: .paper, code: "600519", name: "贵州茅台", side: .buy, tradeDate: "2026-12-10", tradeTime: "10:00:00", price: 100.0, qty: 100)
 
         let wl = WatchlistCenterService(db: db)
         wl.addStock(code: "600519", name: "贵州茅台", source: "首页", categories: [.shortTerm, .holdingWatch], quantScore: 82.0)
@@ -195,7 +205,7 @@ final class MimiV3UpgradeTests: XCTestCase {
         wl.removeStock(code: "600519")
         XCTAssertEqual(wl.listAll().count, 0)
         // 确认未误删交易账本中的持仓记录
-        let outcome = try ledger.replayAccount(accountType: .paper, quotes: [:], asOfDate: "2026-12-14")
+        let outcome = ledger.replayAccount(accountType: .paper, quotes: [:], asOfDate: "2026-12-14")
         XCTAssertEqual(outcome.positions.count, 1)
     }
 
