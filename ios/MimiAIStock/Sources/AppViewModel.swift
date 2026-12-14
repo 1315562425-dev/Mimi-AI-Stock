@@ -293,6 +293,37 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private func makeWatchlistItem(from e: UnifiedStockEntity, note: String) -> WatchlistItem {
+        let sl = (e.price * 0.94 * 100).rounded() / 100
+        let tp = (e.price * 1.12 * 100).rounded() / 100
+        let ev = PreBuyEvaluation(
+            stateCode: e.isFormalPick ? .C : .A,
+            stateLabel: e.isFormalPick ? PreBuyStateCode.C.label : PreBuyStateCode.A.label,
+            conclusion: note,
+            opPrice: String(format: "%.2f", e.price),
+            reason: e.strategySignals.isEmpty ? note : e.strategySignals.joined(separator: "、"),
+            triggerCond: e.isFormalPick ? "满足正式精选条件" : e.notFormalReason,
+            reverseCond: "跌破 \(String(format: "%.2f", sl))",
+            riskHint: e.riskVetoReason.isEmpty ? "注意风控止损" : e.riskVetoReason,
+            nextStep: e.isFormalPick ? "可手动启动AI研究" : "等待条件确认",
+            entryZone: String(format: "%.2f ~ %.2f", e.price * 0.98, e.price * 1.01),
+            breakoutPrice: e.price,
+            pullbackPrice: (e.price * 0.98 * 100).rounded() / 100,
+            stopLoss: sl,
+            takeProfit: tp,
+            qty: 100,
+            posPct: 10.0,
+            maxLoss: ((e.price - sl) * 100 * 100).rounded() / 100,
+            rewardRisk: 2.0,
+            noBuyReason: e.notFormalReason,
+            invalidCond: String(format: "跌破 %.2f", sl)
+        )
+        return WatchlistItem(
+            code: e.code, name: e.name, score: e.quantScore, price: e.price,
+            evaluation: ev, reasons: e.strategySignals.joined(separator: "、")
+        )
+    }
+
     private func restoreUnifiedPoolFromDB(_ db: MimiDatabase) {
         let (td, entities) = UnifiedStockDataCenter.loadLatest(db: db)
         guard !entities.isEmpty else { return }
@@ -300,31 +331,9 @@ final class AppViewModel: ObservableObject {
         unifiedEntities = entities
         l5Traces = UnifiedStockDataCenter.traceL5Stocks(entities: entities)
         let formalEntities = entities.filter { $0.isFormalPick }
-        formalPicks = formalEntities.map { e in
-            WatchlistItem(
-                code: e.code, name: e.name, score: e.quantScore, price: e.price,
-                evaluation: StockEvaluation(
-                    trendLabel: "量化达标", volumeLabel: "正常", statusText: e.dataStatus,
-                    planBuyPrice: e.price, stopLossPrice: (e.price * 0.94 * 100).rounded() / 100,
-                    takeProfitPrice: (e.price * 1.12 * 100).rounded() / 100,
-                    suggestion: "正式精选（\(td)）", riskWarning: e.riskVetoReason
-                ),
-                reasons: e.strategySignals.joined(separator: "、")
-            )
-        }
+        formalPicks = formalEntities.map { makeWatchlistItem(from: $0, note: "正式精选（\(td)）") }
         let backupEntities = entities.filter { $0.poolStates.contains(.backupWatch) }
-        backupPicks = backupEntities.map { e in
-            WatchlistItem(
-                code: e.code, name: e.name, score: e.quantScore, price: e.price,
-                evaluation: StockEvaluation(
-                    trendLabel: "偏多待确认", volumeLabel: "待量价配合", statusText: e.dataStatus,
-                    planBuyPrice: e.price, stopLossPrice: (e.price * 0.94 * 100).rounded() / 100,
-                    takeProfitPrice: (e.price * 1.10 * 100).rounded() / 100,
-                    suggestion: e.notFormalReason, riskWarning: e.riskVetoReason
-                ),
-                reasons: e.strategySignals.joined(separator: "、")
-            )
-        }
+        backupPicks = backupEntities.map { makeWatchlistItem(from: $0, note: $0.notFormalReason) }
     }
 
     func manualRefreshMarket() async {
@@ -374,35 +383,9 @@ final class AppViewModel: ObservableObject {
         // 首页与 AI 选股统一从同一份 UnifiedStockEntity 读取正式精选与候补观察
         let wlByCode = Dictionary(uniqueKeysWithValues: outcome.watchlist.map { ($0.code, $0) })
         let formalEntities = outcome.unifiedEntities.filter { $0.isFormalPick }
-        formalPicks = formalEntities.map { e in
-            if let existing = wlByCode[e.code] { return existing }
-            return WatchlistItem(
-                code: e.code, name: e.name, score: e.quantScore, price: e.price,
-                evaluation: StockEvaluation(
-                    trendLabel: "量化达标", volumeLabel: "正常", statusText: e.dataStatus,
-                    planBuyPrice: e.price, stopLossPrice: (e.price * 0.94 * 100).rounded() / 100,
-                    takeProfitPrice: (e.price * 1.12 * 100).rounded() / 100,
-                    suggestion: "正式精选 · 手动点击可启动AI研究",
-                    riskWarning: e.riskVetoReason
-                ),
-                reasons: e.strategySignals.joined(separator: "、")
-            )
-        }
+        formalPicks = formalEntities.map { wlByCode[$0.code] ?? makeWatchlistItem(from: $0, note: "正式精选 · 手动点击可启动AI研究") }
         let backupEntities = outcome.unifiedEntities.filter { $0.poolStates.contains(.backupWatch) }
-        backupPicks = backupEntities.map { e in
-            if let existing = wlByCode[e.code] { return existing }
-            return WatchlistItem(
-                code: e.code, name: e.name, score: e.quantScore, price: e.price,
-                evaluation: StockEvaluation(
-                    trendLabel: "偏多待确认", volumeLabel: "待量价配合", statusText: e.dataStatus,
-                    planBuyPrice: e.price, stopLossPrice: (e.price * 0.94 * 100).rounded() / 100,
-                    takeProfitPrice: (e.price * 1.10 * 100).rounded() / 100,
-                    suggestion: e.notFormalReason,
-                    riskWarning: e.riskVetoReason
-                ),
-                reasons: e.strategySignals.joined(separator: "、")
-            )
-        }
+        backupPicks = backupEntities.map { wlByCode[$0.code] ?? makeWatchlistItem(from: $0, note: $0.notFormalReason) }
         screeningDiagnostics = outcome.diagnostics
         coverageReport = outcome.coverageReport
         strategyHitsByCode = outcome.strategyHitsByCode
@@ -1294,7 +1277,7 @@ final class AppViewModel: ObservableObject {
                 refreshManager.markFinished(.watchlist, ok: true, successCount: 0, failCount: 0, dataSource: "本地自选", usedCache: true, isExpired: false, message: "自选为空")
             }
         case .holdings:
-            await refreshAllHoldingsQuotes()
+            await refreshHoldingQuotes(forceRefresh: true)
             refreshManager.markFinished(
                 .holdings, ok: true,
                 successCount: liveUnifiedHoldings.count + paperUnifiedHoldings.count, failCount: 0,
