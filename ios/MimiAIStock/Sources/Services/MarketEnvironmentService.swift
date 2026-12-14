@@ -86,7 +86,8 @@ public enum MarketEnvironmentService {
         let avgPct = indices.isEmpty ? 0.0 : (indices.map(\.pctChg).reduce(0, +) / Double(indices.count))
         var envScore = 55.0 + avgPct * 12.0
         if let r = regime {
-            envScore = (envScore + Double(r.score)) / 2.0
+            let regScore = r.riskLevel == "低" ? 75.0 : (r.riskLevel == "中" ? 55.0 : 30.0)
+            envScore = (envScore + regScore) / 2.0
         }
         if let u = upCnt, let d = downCnt, (u + d) > 0 {
             let ratio = Double(u) / Double(u + d)

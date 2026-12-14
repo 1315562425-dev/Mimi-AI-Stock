@@ -112,6 +112,10 @@ public final class SmartAlertService {
         await notifier.authorizationStatusText()
     }
 
+    public func deliverSystemNotification(id: String, title: String, body: String) async {
+        await notifier.sendNotification(id: id, title: title, body: body)
+    }
+
     // MARK: CRUD
     @discardableResult
     public func addRule(

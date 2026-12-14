@@ -121,7 +121,7 @@ public final class Top5WatchAnalysisService {
                 let marked = Top5WatchAIReport(
                     code: cached.code, name: cached.name, tradeDate: cached.tradeDate,
                     price: cached.price, dataTime: cached.dataTime, dataSource: cached.dataSource,
-                    quantScore: cached.quantScore, marketRank: rank, isFormalPick: c.score >= 80.0,
+                    quantScore: cached.quantScore, marketRank: rank, isFormalPick: c.scoreDetail.score >= 80.0,
                     trendSummary: cached.trendSummary, shortTermStrength: cached.shortTermStrength,
                     volumeCapitalNote: cached.volumeCapitalNote, sectorNote: cached.sectorNote,
                     technicalSummary: cached.technicalSummary,
@@ -182,25 +182,25 @@ public final class Top5WatchAnalysisService {
             buyPrice: c.close, stopLoss: p.stopLoss,
             account: AccountRiskConfig(initialCapital: totalEquity)
         )
-        let isFormal = c.score >= 80.0
-        let sub = c.subScores
+        let isFormal = c.scoreDetail.score >= 80.0
+        let sub = c.scoreDetail.subScores
         let trendTxt = sub.trend >= 18 ? "短中期均线多头强势" : (sub.trend >= 10 ? "站稳中期均线" : "趋势偏弱震荡")
-        let strengthTxt = c.score >= 80 ? "达到80分正式精选强势标准" : (c.score >= 70 ? "短线次强势观察" : "短线强度一般")
+        let strengthTxt = c.scoreDetail.score >= 80 ? "达到80分正式精选强势标准" : (c.scoreDetail.score >= 70 ? "短线次强势观察" : "短线强度一般")
         let volTxt = "量价得分 \(Int(sub.volAmt))/20 · 资金得分 \(Int(sub.fundFlow))/15 · 换手/量能基于真实日线"
-        let secTxt = c.sectorName.isEmpty ? "板块得分 \(Int(sub.sector))/20" : "所属板块：\(c.sectorName)（板块得分 \(Int(sub.sector))/20）"
-        let techTxt = "形态得分 \(Int(sub.pattern))/15 · 风险扣分 -\(Int(sub.riskDeduct)) · 依据：\(c.reasons.joined(separator: "、"))"
+        let secTxt = c.sector.isEmpty ? "板块得分 \(Int(sub.sector))/20" : "所属板块：\(c.sector)（板块得分 \(Int(sub.sector))/20）"
+        let techTxt = "形态得分 \(Int(sub.pattern))/15 · 风险扣分 -\(Int(sub.riskDeduct)) · 依据：\(c.scoreDetail.reasons.joined(separator: "、"))"
 
         let buildLocalFallback: (String, String) -> Top5WatchAIReport = { errMsg, budgetNotice in
-            let conc: Top5AIConclusion = isFormal ? .considerBuying : (c.score >= 72 ? .waitBreakout : .worthWatching)
+            let conc: Top5AIConclusion = isFormal ? .considerBuying : (c.scoreDetail.score >= 72 ? .waitBreakout : .worthWatching)
             return Top5WatchAIReport(
                 code: c.code, name: c.name, tradeDate: tradeDate,
                 price: c.close, dataTime: dataTime, dataSource: dataSource,
-                quantScore: c.score, marketRank: rank, isFormalPick: isFormal,
+                quantScore: c.scoreDetail.score, marketRank: rank, isFormalPick: isFormal,
                 trendSummary: trendTxt, shortTermStrength: strengthTxt,
                 volumeCapitalNote: volTxt, sectorNote: secTxt, technicalSummary: techTxt,
-                bullReasons: c.reasons.isEmpty ? ["量价结构尚可"] : c.reasons,
-                bearReasons: c.riskHints.isEmpty ? ["未达80分正式门槛，需严控买点"] : c.riskHints,
-                mainRisks: c.riskHints.isEmpty ? ["短线波动及止损风险"] : c.riskHints,
+                bullReasons: c.scoreDetail.reasons.isEmpty ? ["量价结构尚可"] : c.scoreDetail.reasons,
+                bearReasons: c.scoreDetail.riskHints.isEmpty ? ["未达80分正式门槛，需严控买点"] : c.scoreDetail.riskHints,
+                mainRisks: c.scoreDetail.riskHints.isEmpty ? ["短线波动及止损风险"] : c.scoreDetail.riskHints,
                 aiConclusion: conc,
                 worthWatching: true,
                 worthBuying: isFormal,
@@ -230,7 +230,7 @@ public final class Top5WatchAnalysisService {
 
         let userPrompt = """
         观察排名：第 \(rank) 名 | 股票：\(c.code) \(c.name) | 现价：\(String(format: "%.2f", c.close)) 元（\(String(format: "%+.2f%%", c.pctChg))）
-        量化评分：\(String(format: "%.1f", c.score)) 分（\(isFormal ? "已达80分正式精选" : "未达80分，属观察股")）
+        量化评分：\(String(format: "%.1f", c.scoreDetail.score)) 分（\(isFormal ? "已达80分正式精选" : "未达80分，属观察股")）
         大盘环境：\(regimeAdvice) | 板块：\(secTxt)
         趋势与技术：\(trendTxt)；\(techTxt)
         交易计划：理想区间 \(String(format: "%.2f~%.2f", p.entryLow, p.entryHigh)) | 回踩 \(String(format: "%.2f", p.pullbackPrice)) | 突破 \(String(format: "%.2f", p.breakoutPrice)) | 止损 \(String(format: "%.2f", p.stopLoss)) | 止盈1 \(String(format: "%.2f", p.takeProfit))
@@ -241,17 +241,18 @@ public final class Top5WatchAnalysisService {
                 systemPrompt: sysPrompt, userPrompt: userPrompt,
                 cacheKey: "top5_\(c.code)_\(tradeDate)", forceRefresh: forceRefresh
             )
-            var cleaned = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed: String = res.content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            var cleaned = trimmed
             if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
                 cleaned = String(cleaned[s...e])
             }
-            guard let data = cleaned.data(using: .utf8),
+            guard let data = cleaned.data(using: String.Encoding.utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return buildLocalFallback("JSON解析失败", "")
             }
-            let bulls = (obj["bull_reasons"] as? [String]) ?? c.reasons
-            let bears = (obj["bear_reasons"] as? [String]) ?? c.riskHints
-            let risks = (obj["main_risks"] as? [String]) ?? c.riskHints
+            let bulls = (obj["bull_reasons"] as? [String]) ?? c.scoreDetail.reasons
+            let bears = (obj["bear_reasons"] as? [String]) ?? c.scoreDetail.riskHints
+            let risks = (obj["main_risks"] as? [String]) ?? c.scoreDetail.riskHints
             let rawConc = (obj["ai_conclusion"] as? String) ?? ""
             let conc = Top5AIConclusion(rawValue: rawConc) ?? (isFormal ? .considerBuying : .worthWatching)
             let ww = (obj["worth_watching"] as? Bool) ?? true
@@ -260,7 +261,7 @@ public final class Top5WatchAnalysisService {
             let rep = Top5WatchAIReport(
                 code: c.code, name: c.name, tradeDate: tradeDate,
                 price: c.close, dataTime: dataTime, dataSource: dataSource,
-                quantScore: c.score, marketRank: rank, isFormalPick: isFormal,
+                quantScore: c.scoreDetail.score, marketRank: rank, isFormalPick: isFormal,
                 trendSummary: trendTxt, shortTermStrength: strengthTxt,
                 volumeCapitalNote: volTxt, sectorNote: secTxt, technicalSummary: techTxt,
                 bullReasons: bulls, bearReasons: bears, mainRisks: risks,

@@ -28,10 +28,13 @@ final class MimiSixStageV2Tests: XCTestCase {
             stopPct: 5.0, rewardRisk: 2.0, invalidCondition: "跌破止损",
             suggestedQty: 200, estimatedBuyFee: 5.0, maxPlannedLoss: 190.0
         )
+        let detail = StockScoreDetail(
+            score: score, hasSignal: score >= 60, reasons: ["均线多头"], riskHints: [],
+            noBuyReason: "", subScores: sub, scoreDisclaimer: "测试"
+        )
         return SelectedCandidate(
-            code: code, name: name, date: "2026-04-02", close: close, pctChg: 1.5,
-            amount: 3e8, turnover: 3.0, score: score, reasons: ["均线多头"],
-            riskHints: [], noBuyReason: "", subScores: sub, tradePlan: plan, sectorName: "半导体"
+            rank: 1, code: code, name: name, sector: "半导体", tradeDate: "2026-04-02",
+            close: close, pctChg: 1.5, amount: 3e8, scoreDetail: detail, tradePlan: plan
         )
     }
 
@@ -130,9 +133,10 @@ final class MimiSixStageV2Tests: XCTestCase {
         let signals = (1...6).map { i in
             SignalHistoryRecord(
                 id: Int64(i), tradeDate: "2026-03-0\(i)", code: "00000\(i)", name: "测试\(i)",
-                rank: i, score: 82.0, close: 10.0, entryLow: 9.9, entryHigh: 10.2,
-                stopLoss: 9.5, takeProfit: 11.0, reasons: "均线多头放量突破",
-                ret1d: i % 2 == 0 ? 2.5 : -1.0, ret3d: i % 2 == 0 ? 4.0 : -1.5, ret5d: i % 2 == 0 ? 5.0 : -2.0
+                sector: "半导体", rank: i, score: 82.0, price: 10.0, entryLow: 9.9, entryHigh: 10.2,
+                stopLoss: 9.5, takeProfit: 11.0, reason: "均线多头放量突破",
+                ret1d: i % 2 == 0 ? 2.5 : -1.0, ret3d: i % 2 == 0 ? 4.0 : -1.5, ret5d: i % 2 == 0 ? 5.0 : -2.0,
+                maxGain5d: 6.0, maxDd5d: -2.0, hitTp: 0, hitSl: 0, entryValid: 1, trackStatus: "settled"
             )
         }
         let lab = SmartTradingButlerService.runStrategyLabExperiment(archetype: .maTrend, signals: signals, minScore: 75.0)

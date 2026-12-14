@@ -84,7 +84,7 @@ public enum SmartTradingButlerService {
 
         let matchesArchetype: (SignalHistoryRecord) -> Bool = { s in
             guard s.score >= minScore else { return false }
-            let r = s.reasons
+            let r = s.reason
             switch archetype {
             case .maTrend: return r.contains("均线") || r.contains("趋势")
             case .macdTrend: return r.contains("MACD") || r.contains("金叉")
