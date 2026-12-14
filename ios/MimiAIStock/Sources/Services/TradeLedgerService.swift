@@ -188,6 +188,29 @@ public struct AccountReplayOutcome: Equatable {
     public let statistics: TradeStatisticsReport
 }
 
+// MARK: - Decimal 精度工具
+fileprivate func d(_ val: Double) -> Decimal {
+    Decimal(string: String(format: "%.6f", val)) ?? Decimal(val)
+}
+
+fileprivate func round2(_ val: Decimal) -> Decimal {
+    var input = val
+    var result = Decimal()
+    NSDecimalRound(&result, &input, 2, .plain)
+    return result
+}
+
+fileprivate func round4(_ val: Decimal) -> Decimal {
+    var input = val
+    var result = Decimal()
+    NSDecimalRound(&result, &input, 4, .plain)
+    return result
+}
+
+fileprivate func dbl(_ val: Decimal) -> Double {
+    NSDecimalNumber(decimal: val).doubleValue
+}
+
 /// 实盘与模拟双账户高精度 Decimal 账本与重算引擎
 public final class TradeLedgerService {
     public let db: MimiDatabase
@@ -200,32 +223,9 @@ public final class TradeLedgerService {
         migrateLegacyActionsIfNeeded()
     }
 
-    // MARK: - Decimal 精度工具
-    private static func d(_ val: Double) -> Decimal {
-        Decimal(string: String(format: "%.6f", val)) ?? Decimal(val)
-    }
-
-    private static func round2(_ val: Decimal) -> Decimal {
-        var input = val
-        var result = Decimal()
-        NSDecimalRound(&result, &input, 2, .plain)
-        return result
-    }
-
-    private static func round4(_ val: Decimal) -> Decimal {
-        var input = val
-        var result = Decimal()
-        NSDecimalRound(&result, &input, 4, .plain)
-        return result
-    }
-
-    private static func dbl(_ val: Decimal) -> Double {
-        NSDecimalNumber(decimal: val).doubleValue
-    }
-
     public static func calculateFees(side: TradeSide, amount: Decimal, feeConfig: FeeConfig = FeeConfig()) -> (commission: Decimal, stampTax: Decimal, other: Decimal, total: Decimal) {
         let rawComm = amount * d(feeConfig.commissionRate)
-        let comm = round2(max(d(feeConfig.minCommission), rawComm))
+        let comm = round2(max(d(feeConfig.commissionMin), rawComm))
         let tax = side == .sell ? round2(amount * d(feeConfig.stampTaxRate)) : Decimal(0)
         let other = round2(amount * d(feeConfig.transferFeeRate))
         return (comm, tax, other, round2(comm + tax + other))
