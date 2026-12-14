@@ -24,6 +24,7 @@ final class AppViewModel: ObservableObject {
     let radarService: IntradayRadarService?
     let arenaService: AIModelArenaService?
     let jointOrchestrator: JointResearchOrchestrator?
+    let tradeLedger: TradeLedgerService?
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -162,6 +163,14 @@ final class AppViewModel: ObservableObject {
     @Published var isRunningJointResearch: Bool = false
     @Published var providerMetricsSummary: ProviderMetricsSummary? = nil
 
+    // 实盘/模拟双账户 V2 账本状态（严格隔离）
+    @Published var paperLedgerOutcome: AccountReplayOutcome? = nil
+    @Published var liveLedgerOutcome: AccountReplayOutcome? = nil
+    @Published var lastDeletedPaperRecord: TradeLedgerRecord? = nil
+    @Published var lastDeletedLiveRecord: TradeLedgerRecord? = nil
+    @Published var ledgerActionMessage: String = ""
+    @Published var ledgerErrorMessage: String = ""
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -211,6 +220,7 @@ final class AppViewModel: ObservableObject {
             self.radarService = radarSvc
             self.arenaService = arenaSvc
             self.jointOrchestrator = JointResearchOrchestrator(db: database, aiManager: ds.providerManager)
+            self.tradeLedger = TradeLedgerService(db: database)
             self.selectedHoldingAccountTab = (try? database.getKV("selected_holding_account_tab")) ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
@@ -220,6 +230,7 @@ final class AppViewModel: ObservableObject {
             refreshDeepSeekState()
             refreshAlertsState()
             refreshSingleStockLists()
+            refreshTradeLedgers()
         } catch {
             self.db = nil
             self.repo = nil
@@ -242,6 +253,7 @@ final class AppViewModel: ObservableObject {
             self.radarService = nil
             self.arenaService = nil
             self.jointOrchestrator = nil
+            self.tradeLedger = nil
             self.initError = error.localizedDescription
         }
     }
@@ -1259,5 +1271,134 @@ final class AppViewModel: ObservableObject {
         runStrategyLabSuite()
         refreshButlerAndArena()
         postCloseStatusText = "4/4 收盘后全流程已完成（\(MimiDatabase.nowString())）"
+    }
+
+    // MARK: - 实盘/模拟双账户 V2 账本操作（严格隔离 + 软删除重算）
+    private func currentLedgerQuotesMap() -> [String: (price: Double, pctChg: Double)] {
+        var map: [String: (price: Double, pctChg: Double)] = [:]
+        for (code, q) in latestHoldingQuotes {
+            map[code] = (q.quote.price, q.quote.pctChg)
+        }
+        for (code, m) in stockV2Metrics where map[code] == nil {
+            map[code] = (m.close, m.pctChg)
+        }
+        for p in paperPositions where map[p.code] == nil && p.lastPrice > 0 {
+            map[p.code] = (p.lastPrice, 0.0)
+        }
+        return map
+    }
+
+    func refreshTradeLedgers() {
+        guard let tradeLedger else { return }
+        let q = currentLedgerQuotesMap()
+        paperLedgerOutcome = tradeLedger.replayAccount(accountType: .paper, quotes: q, asOfDate: todayString)
+        liveLedgerOutcome = tradeLedger.replayAccount(accountType: .live, quotes: q, asOfDate: todayString)
+    }
+
+    @discardableResult
+    func addLedgerTrade(
+        accountType: TradeAccountType,
+        code: String,
+        name: String,
+        side: TradeSide,
+        tradeDate: String,
+        tradeTime: String,
+        price: Double,
+        qty: Int,
+        customFees: Double? = nil,
+        reason: String = "",
+        notes: String = "",
+        linkedSignalId: String = "",
+        linkedSafeBuyId: String = "",
+        stopLoss: Double = 0,
+        takeProfit: Double = 0
+    ) -> Bool {
+        guard let tradeLedger else { return false }
+        ledgerErrorMessage = ""
+        do {
+            let res = try tradeLedger.addTrade(
+                accountType: accountType, code: code, name: name, side: side,
+                tradeDate: tradeDate, tradeTime: tradeTime, price: price, qty: qty,
+                customFees: customFees, reason: reason, notes: notes,
+                linkedSignalId: linkedSignalId, linkedSafeBuyId: linkedSafeBuyId,
+                stopLoss: stopLoss, takeProfit: takeProfit,
+                quotes: currentLedgerQuotesMap(), asOfDate: todayString
+            )
+            if accountType == .paper { paperLedgerOutcome = res.outcome } else { liveLedgerOutcome = res.outcome }
+            ledgerActionMessage = "\(accountType.displayName)：已记录 \(side.displayName) \(code) \(qty) 股 @ \(String(format: "%.2f", price))"
+            return true
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateLedgerTrade(_ record: TradeLedgerRecord) -> Bool {
+        guard let tradeLedger else { return false }
+        ledgerErrorMessage = ""
+        do {
+            let outcome = try tradeLedger.updateTrade(record, quotes: currentLedgerQuotesMap(), asOfDate: todayString)
+            if record.accountType == .paper { paperLedgerOutcome = outcome } else { liveLedgerOutcome = outcome }
+            ledgerActionMessage = "\(record.accountType.displayName)：已更新成交记录并重算持仓与盈亏"
+            return true
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func softDeleteLedgerTrade(_ record: TradeLedgerRecord) {
+        guard let tradeLedger else { return }
+        ledgerErrorMessage = ""
+        do {
+            let outcome = try tradeLedger.softDeleteTrade(
+                id: record.id, accountType: record.accountType,
+                quotes: currentLedgerQuotesMap(), asOfDate: todayString
+            )
+            if record.accountType == .paper {
+                paperLedgerOutcome = outcome
+                lastDeletedPaperRecord = record
+            } else {
+                liveLedgerOutcome = outcome
+                lastDeletedLiveRecord = record
+            }
+            ledgerActionMessage = "\(record.accountType.displayName)：已删除 \(record.code) \(record.side.displayName)记录并重算账户状态"
+        } catch {
+            ledgerErrorMessage = "无法删除：\(error.localizedDescription)"
+        }
+    }
+
+    func restoreLedgerTrade(_ record: TradeLedgerRecord) {
+        guard let tradeLedger else { return }
+        ledgerErrorMessage = ""
+        do {
+            let outcome = try tradeLedger.restoreTrade(
+                id: record.id, accountType: record.accountType,
+                quotes: currentLedgerQuotesMap(), asOfDate: todayString
+            )
+            if record.accountType == .paper {
+                paperLedgerOutcome = outcome
+                lastDeletedPaperRecord = nil
+            } else {
+                liveLedgerOutcome = outcome
+                lastDeletedLiveRecord = nil
+            }
+            ledgerActionMessage = "\(record.accountType.displayName)：已撤销删除并恢复成交记录"
+        } catch {
+            ledgerErrorMessage = "无法恢复：\(error.localizedDescription)"
+        }
+    }
+
+    func updateLedgerInitialCapital(accountType: TradeAccountType, newCapital: Double) {
+        guard let tradeLedger else { return }
+        ledgerErrorMessage = ""
+        do {
+            try tradeLedger.updateInitialCapital(accountType: accountType, newCapital: newCapital)
+            refreshTradeLedgers()
+            ledgerActionMessage = "\(accountType.displayName)初始资金已更新为 ¥\(String(format: "%.2f", newCapital))（历史成交未篡改，收益率已按新本金重算）"
+        } catch {
+            ledgerErrorMessage = error.localizedDescription
+        }
     }
 }

@@ -12,14 +12,16 @@ public enum MimiSchema {
         "price_alerts", "price_alert_history", "experimental_strategies",
         "holding_diagnosis_history", "user_watchlist", "stock_analysis_history", "ai_model_predictions",
         "funnel_pool", "strategy_signals", "potential_pool",
-        "safe_buy_research", "joint_research_reports", "ai_provider_metrics"
+        "safe_buy_research", "joint_research_reports", "ai_provider_metrics",
+        "trade_ledger_v2"
     ]
 
     public static let expectedIndexes: [String] = [
         "idx_bars_code", "idx_intra_date", "idx_orders_status",
         "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid",
         "idx_stock_analysis_code",
-        "idx_funnel_date", "idx_strat_sig_date", "idx_joint_res_date"
+        "idx_funnel_date", "idx_strat_sig_date", "idx_joint_res_date",
+        "idx_trade_ledger_v2_acct"
     ]
 
     public static let sql: String = """
@@ -579,5 +581,40 @@ public enum MimiSchema {
         updated_at TEXT NOT NULL,
         UNIQUE(trade_date, provider, model_id)
     );
+    CREATE TABLE IF NOT EXISTS trade_ledger_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_type TEXT NOT NULL DEFAULT 'paper',
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        side TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        trade_time TEXT NOT NULL DEFAULT '09:30:00',
+        price REAL NOT NULL,
+        qty INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        commission REAL DEFAULT 0,
+        stamp_tax REAL DEFAULT 0,
+        other_fees REAL DEFAULT 0,
+        total_fees REAL DEFAULT 0,
+        realized_pnl REAL DEFAULT 0,
+        realized_pnl_pct REAL DEFAULT 0,
+        reason TEXT DEFAULT '',
+        notes TEXT DEFAULT '',
+        linked_signal_id TEXT DEFAULT '',
+        linked_safebuy_id TEXT DEFAULT '',
+        stop_loss REAL DEFAULT 0,
+        take_profit REAL DEFAULT 0,
+        review_ai_opinion TEXT DEFAULT '',
+        review_actual_trend TEXT DEFAULT '',
+        review_followed_plan INTEGER DEFAULT 1,
+        review_violated_sl INTEGER DEFAULT 0,
+        review_matched_strategy INTEGER DEFAULT 1,
+        review_notes TEXT DEFAULT '',
+        is_deleted INTEGER DEFAULT 0,
+        deleted_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_trade_ledger_v2_acct ON trade_ledger_v2(account_type, is_deleted, trade_date, trade_time);
     """
 }

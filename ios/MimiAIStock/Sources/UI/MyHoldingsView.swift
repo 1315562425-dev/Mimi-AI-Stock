@@ -8,6 +8,8 @@ struct MyHoldingsView: View {
     @State private var showAddSheet = false
     @State private var showCapitalSheet = false
     @State private var showDeletedSection = false
+    @State private var showLedgerBuy = false
+    @State private var showLedgerSell = false
     @State private var pendingDeleteHolding: UnifiedHoldingItem? = nil
 
     @State private var codeInput = ""
@@ -37,36 +39,61 @@ struct MyHoldingsView: View {
                 Picker("持仓视图", selection: $subTab) {
                     Text("持仓与强弱榜").tag(0)
                     Text("交易历史与复盘").tag(1)
+                    Text("成交记录(左滑删)").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(MimiTheme.bgCard)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        headerControlCard
-                        if isLiveTab, let deleted = vm.lastDeletedHolding {
-                            undoDeleteBanner(deleted)
-                        }
-                        if isLiveTab && !vm.liveActionMessage.isEmpty {
-                            Text(vm.liveActionMessage)
-                                .font(.caption2)
-                                .foregroundColor(MimiTheme.accentBlue)
+                if subTab == 2 {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            Button("录入\(isLiveTab ? "实盘" : "模拟")买入") { showLedgerBuy = true }
+                                .font(.caption.bold())
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(MimiTheme.bgCard).cornerRadius(8)
+                                .background(MimiTheme.stockUp).foregroundColor(.white).cornerRadius(6)
+                            Button("录入\(isLiveTab ? "实盘" : "模拟")卖出") { showLedgerSell = true }
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(MimiTheme.okGreen).foregroundColor(.white).cornerRadius(6)
+                            Spacer()
+                            Button("刷新重算") { vm.refreshTradeLedgers() }
+                                .font(.caption2.bold())
+                                .foregroundColor(MimiTheme.accentBlue)
                         }
-                        if let ov = activeOverview {
-                            accountOverviewCard(ov)
-                        }
-                        if subTab == 0 {
-                            holdingsRankSection
-                        } else {
-                            tradeReviewSection
-                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(MimiTheme.bgCard)
+
+                        TradeRecordsSwipeListView(vm: vm, accountType: isLiveTab ? .live : .paper)
                     }
-                    .padding(16)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerControlCard
+                            if isLiveTab, let deleted = vm.lastDeletedHolding {
+                                undoDeleteBanner(deleted)
+                            }
+                            if isLiveTab && !vm.liveActionMessage.isEmpty {
+                                Text(vm.liveActionMessage)
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.accentBlue)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(MimiTheme.bgCard).cornerRadius(8)
+                            }
+                            if let ov = activeOverview {
+                                accountOverviewCard(ov)
+                            }
+                            if subTab == 0 {
+                                holdingsRankSection
+                            } else {
+                                tradeReviewSection
+                            }
+                        }
+                        .padding(16)
+                    }
                 }
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
@@ -80,6 +107,12 @@ struct MyHoldingsView: View {
             }
             .sheet(isPresented: $showCapitalSheet) {
                 liveCapitalSheet
+            }
+            .sheet(isPresented: $showLedgerBuy) {
+                LedgerBuySheet(vm: vm, accountType: isLiveTab ? .live : .paper)
+            }
+            .sheet(isPresented: $showLedgerSell) {
+                LedgerSellSheet(vm: vm, accountType: isLiveTab ? .live : .paper)
             }
             .alert("确认删除实盘持仓？", isPresented: Binding(
                 get: { pendingDeleteHolding != nil },
