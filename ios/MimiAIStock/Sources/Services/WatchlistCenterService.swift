@@ -133,14 +133,14 @@ public final class WatchlistCenterService {
             )
         }
 
-        // 2. 安心买入：必须严格通过 8 项检查 + 数据未过期 + 买点合理
+        // 2. 安心买入：必须严格达到 80 分门槛 + 通过 8 项检查 + 数据未过期 + 买点合理
         let sb = SafeBuyResearchEngine.assess(
             code: code, name: name, indicatorBar: lastInd, tradePlan: plan,
             sectorRank: sectorRank, rsDiffPct: rs20, hasMajorRisk: false,
             quantScore: qScore, sectorPct: sectorPct,
             isDataExpired: isDataExpired, isDataMissing: false, barsCount: bars.count
         )
-        if sb.canBuy && !isDataExpired && qScore >= 72.0 {
+        if sb.canBuy && !isDataExpired && qScore >= 80.0 {
             return WatchlistClassificationResult(
                 category: .safeBuy,
                 reason: String(format: "通过安心买入 %d/8 项检查（%@级·%@），量化 %.1f 分", sb.checksPassed, sb.rating, sb.buyMode, qScore),

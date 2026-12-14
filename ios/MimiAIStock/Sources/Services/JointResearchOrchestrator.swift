@@ -544,16 +544,16 @@ public final class JointResearchOrchestrator {
 
         let rawStatus = (fp["conclusion_status"] as? String) ?? ""
         let strictStatus: String
-        if majorRisk || ctx.quantScore < 50 {
+        if majorRisk || ctx.quantScore < 50 || ctx.price <= 0 {
             strictStatus = StrictConclusionStatus.pauseBuy.rawValue
         } else if let valid = StrictConclusionStatus(rawValue: rawStatus) {
-            if valid == .considerBuy && ctx.quantScore < 72 {
+            if valid == .considerBuy && ctx.quantScore < 80.0 {
                 strictStatus = StrictConclusionStatus.continueWatch.rawValue
             } else {
                 strictStatus = valid.rawValue
             }
         } else {
-            strictStatus = ((fp["worth_buying_now"] as? Bool) == true && ctx.quantScore >= 72)
+            strictStatus = ((fp["worth_buying_now"] as? Bool) == true && ctx.quantScore >= 80.0)
                 ? StrictConclusionStatus.considerBuy.rawValue
                 : StrictConclusionStatus.continueWatch.rawValue
         }
@@ -561,7 +561,7 @@ public final class JointResearchOrchestrator {
         let bullArr = (fp["bull_logic"] as? [String]) ?? (llmParsedOk ? ["模型未单列看多条目"] : ["大模型回答不符合JSON格式，已保留量化评分 \(String(format: "%.1f", ctx.quantScore))"])
         let bearArr = (fp["bear_logic"] as? [String]) ?? (round2.isEmpty ? ["模型未单列看空条目"] : round2.values.map { String($0.content.prefix(120)) })
         let riskArr = (fp["main_risks"] as? [String]) ?? ["短线波动与止损执行风险"]
-        let worthNow = majorRisk ? false : (((fp["worth_buying_now"] as? Bool) ?? false) && ctx.quantScore >= 72.0)
+        let worthNow = (majorRisk || ctx.price <= 0) ? false : (((fp["worth_buying_now"] as? Bool) ?? false) && ctx.quantScore >= 80.0)
 
         let item1 = "\(ctx.name)(\(ctx.code)) · 现价 \(String(format: "%.2f", ctx.price)) (\(String(format: "%+.2f%%", ctx.pctChg)))"
         let item2 = ctx.sector.isEmpty || ctx.sector == "未映射" ? "数据源未接入或未映射该股所属行业" : ctx.sector
@@ -680,7 +680,7 @@ public final class JointResearchOrchestrator {
             ResearchItemEvidence(itemNumber: 14, title: "14. 反方看空逻辑", value: bearArr.joined(separator: "；"), infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "第二轮反方交叉质询", confidence: "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: majorRisk),
             ResearchItemEvidence(itemNumber: 15, title: "15. 短线催化因素", value: item15, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型催化因素研判", confidence: llmParsedOk ? "中" : "低", dataStatus: llmParsedOk ? "已生成" : "未获取", unknownReason: llmParsedOk ? nil : "大模型回答不符合格式", hasConflictOrRisk: false),
             ResearchItemEvidence(itemNumber: 16, title: "16. 主要风险清单", value: riskArr.joined(separator: "；"), infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型风险识别", confidence: "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: majorRisk),
-            ResearchItemEvidence(itemNumber: 17, title: "17. 当前是否值得买入", value: worthNow ? "满足条件可考虑" : "暂不建议直接买入", infoType: .quantCalc, dataSource: "量化+模型裁决", dataTime: nowStr, basis: "量化≥72且无重大风险否决", confidence: "中", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: !worthNow),
+            ResearchItemEvidence(itemNumber: 17, title: "17. 当前是否值得买入", value: worthNow ? "满足条件可考虑" : "暂不建议直接买入", infoType: .quantCalc, dataSource: "量化+模型裁决", dataTime: nowStr, basis: "量化≥80且无重大风险否决", confidence: "中", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: !worthNow),
             ResearchItemEvidence(itemNumber: 18, title: "18. 合理买入区间", value: String(format: "%.2f ~ %.2f", ctx.entryLow, ctx.entryHigh), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "ATR与均线支撑计算", confidence: hasPrice ? "高" : "不可用", dataStatus: hasPrice ? "有效" : "条件不足", unknownReason: hasPrice ? nil : "计算条件不足", hasConflictOrRisk: false),
             ResearchItemEvidence(itemNumber: 19, title: "19. 买入触发信号", value: String(format: "突破 %.2f 或回踩 %.2f", ctx.breakoutPrice, ctx.pullbackPrice), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "前高突破/回踩支撑位", confidence: hasPrice ? "高" : "不可用", dataStatus: hasPrice ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),
             ResearchItemEvidence(itemNumber: 20, title: "20. 止损位", value: String(format: "%.2f", ctx.stopLoss), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "ATR风控止损线", confidence: ctx.stopLoss > 0 ? "高" : "不可用", dataStatus: ctx.stopLoss > 0 ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),

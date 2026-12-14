@@ -1143,7 +1143,11 @@ final class AppViewModel: ObservableObject {
         let freshScoreDetail: StockScoreDetail? = (histBars.count >= 25 ? lastInd : nil).map {
             StockScorer.score(indicatorBar: $0, sectorRank: sectorRank)
         }
-        let freshPlan: TradePlan? = lastInd.map { TradePlanner.buildPlan(indicatorBar: $0) }
+        let acctEquity = paperLedgerOutcome?.dashboard.totalAssets ?? paperSummary?.total ?? 10000.0
+        let acctCash = paperLedgerOutcome?.dashboard.cash ?? paperSummary?.cash ?? 10000.0
+        let freshPlan: TradePlan? = lastInd.map {
+            TradePlanner.buildPlan(indicatorBar: $0, totalEquity: acctEquity, availCash: acctCash)
+        }
 
         let qScore = freshScoreDetail?.score ?? entity?.quantScore ?? 0
         let maStr: String = {

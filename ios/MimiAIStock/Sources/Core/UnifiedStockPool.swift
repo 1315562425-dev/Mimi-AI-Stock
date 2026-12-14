@@ -243,9 +243,10 @@ public enum UnifiedStockDataCenter {
                 }
             }
 
+            let sbCanBuy = (sb?.canBuy ?? false) && c.scoreDetail.score >= formalScoreThreshold && veto.isEmpty && !isDataExpired && !isMissing
             var states: [PoolState] = []
             if isFormal { states.append(.formalPick) }
-            if sb?.canBuy == true { states.append(.safeBuy) }
+            if sbCanBuy { states.append(.safeBuy) }
             if isPot { states.append(.potentialWatch) }
             if isTop5 { states.append(.top5Watch) }
             if !isFormal && c.scoreDetail.score >= 75.0 && veto.isEmpty {
@@ -302,7 +303,7 @@ public enum UnifiedStockDataCenter {
                 isTop5: isTop5,
                 isPotential: isPot,
                 safeBuyRating: sb?.rating ?? "C",
-                safeBuyCanBuy: sb?.canBuy ?? false,
+                safeBuyCanBuy: sbCanBuy,
                 riskVetoReason: veto,
                 notFormalReason: notFormal,
                 dataSource: dataSource,

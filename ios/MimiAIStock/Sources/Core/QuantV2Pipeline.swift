@@ -577,7 +577,7 @@ public enum SafeBuyResearchEngine {
         let tp2 = MarketRules.roundPrice(close + max(0.01, close - stopLoss) * 3.0)
         let rr = tradePlan.rewardRisk
 
-        let c1Quant = quantScore.map { $0 >= 72.0 } ?? true
+        let c1Quant = quantScore.map { $0 >= 80.0 } ?? true
         let c2Pattern = close > ma20 && ma20 > 0 && ma5 >= ma20 && amount >= 1.0e8 && !(vr >= 2.5 && pct < 0)
         let c3Sector = (sectorRank.map { $0 <= 12 } ?? false) && (sectorPct.map { $0 >= -1.0 } ?? true) && rsDiffPct >= -1.0
         let biasMa20 = ma20 > 0 ? ((close / ma20 - 1.0) * 100.0) : 0.0
@@ -588,7 +588,7 @@ public enum SafeBuyResearchEngine {
         let c8Stop = stopLoss > 0 && stopLoss < close && stopLoss < entryLow
 
         let checks: [SafeBuyCheckItem] = [
-            SafeBuyCheckItem(title: "1. 量化评分", ok: c1Quant, detail: quantScore.map { String(format: "综合量化 %.1f 分（门槛 ≥ 72）", $0) } ?? "未传入量化分"),
+            SafeBuyCheckItem(title: "1. 量化评分", ok: c1Quant, detail: quantScore.map { String(format: "综合量化 %.1f 分（门槛 ≥ 80）", $0) } ?? "未传入量化分"),
             SafeBuyCheckItem(title: "2. 技术形态与量价", ok: c2Pattern, detail: String(format: "现价%.2f vs MA20(%.2f) · 成交%.2f亿 · 量比%.2f", close, ma20, amount / 1e8, vr)),
             SafeBuyCheckItem(title: "3. 板块强度", ok: c3Sector, detail: "板块排名 \(sectorRank.map { "\($0)" } ?? "未映射") · 相对强度 \(String(format: "%+.2f%%", rsDiffPct))"),
             SafeBuyCheckItem(title: "4. 买入价格位置", ok: c4Pos, detail: String(format: "MA20偏离 %+.1f%% · 理想上限 %.2f", biasMa20, entryHigh)),

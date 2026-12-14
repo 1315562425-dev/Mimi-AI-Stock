@@ -47,6 +47,39 @@ enum MimiTheme {
     }
 }
 
+enum MimiRootTab: Int, CaseIterable, Identifiable {
+    case home = 0
+    case watchlist = 1
+    case screener = 2
+    case singleStock = 3
+    case holdings = 4
+    case mine = 5
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "首页"
+        case .watchlist: return "自选股"
+        case .screener: return "智能选股"
+        case .singleStock: return "个股研究"
+        case .holdings: return "我的持仓"
+        case .mine: return "我的"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .watchlist: return "star.fill"
+        case .screener: return "sparkles"
+        case .singleStock: return "magnifyingglass.circle.fill"
+        case .holdings: return "briefcase.fill"
+        case .mine: return "person.crop.circle"
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var vm: AppViewModel
     @StateObject private var stage0Store = Stage0SQLiteStore()
@@ -63,63 +96,84 @@ struct ContentView: View {
 
     init(vm: AppViewModel) {
         self.vm = vm
-        let appearance = UITabBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor { tc in
-            tc.userInterfaceStyle == .dark
-                ? UIColor(red: 15/255, green: 22/255, blue: 36/255, alpha: 1.0)
-                : UIColor.systemBackground
-        }
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        ZStack {
             if let auto = vm.automation {
                 HomeView(vm: vm, auto: auto, selectedTab: $selectedTab)
-                    .tabItem {
-                        Label("首页", systemImage: "house.fill")
-                    }
-                    .tag(0)
+                    .opacity(selectedTab == MimiRootTab.home.rawValue ? 1 : 0)
+                    .allowsHitTesting(selectedTab == MimiRootTab.home.rawValue)
             }
 
             NavigationStack {
                 WatchlistCenterView(vm: vm)
             }
-            .tabItem {
-                Label("自选股", systemImage: "star.fill")
-            }
-            .tag(1)
+            .opacity(selectedTab == MimiRootTab.watchlist.rawValue ? 1 : 0)
+            .allowsHitTesting(selectedTab == MimiRootTab.watchlist.rawValue)
 
             StockScreenerView(vm: vm)
-                .tabItem {
-                    Label("智能选股", systemImage: "sparkles")
-                }
-                .tag(2)
+                .opacity(selectedTab == MimiRootTab.screener.rawValue ? 1 : 0)
+                .allowsHitTesting(selectedTab == MimiRootTab.screener.rawValue)
 
             NavigationStack {
                 SingleStockAnalysisView(vm: vm)
             }
-            .tabItem {
-                Label("个股研究", systemImage: "magnifyingglass.circle.fill")
-            }
-            .tag(3)
+            .opacity(selectedTab == MimiRootTab.singleStock.rawValue ? 1 : 0)
+            .allowsHitTesting(selectedTab == MimiRootTab.singleStock.rawValue)
 
             MyHoldingsView(vm: vm)
-                .tabItem {
-                    Label("我的持仓", systemImage: "briefcase.fill")
-                }
-                .tag(4)
+                .opacity(selectedTab == MimiRootTab.holdings.rawValue ? 1 : 0)
+                .allowsHitTesting(selectedTab == MimiRootTab.holdings.rawValue)
 
             MineView(vm: vm, stage0Store: stage0Store)
-                .tabItem {
-                    Label("我的", systemImage: "person.crop.circle")
-                }
-                .tag(5)
+                .opacity(selectedTab == MimiRootTab.mine.rawValue ? 1 : 0)
+                .allowsHitTesting(selectedTab == MimiRootTab.mine.rawValue)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MimiSixTabBar(selectedTab: $selectedTab)
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .tint(MimiTheme.accentBlue)
         .preferredColorScheme(preferredScheme)
+    }
+}
+
+private struct MimiSixTabBar: View {
+    @Binding var selectedTab: Int
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(MimiTheme.border)
+                .frame(height: 0.75)
+            HStack(spacing: 0) {
+                ForEach(MimiRootTab.allCases) { tab in
+                    let isSelected = selectedTab == tab.rawValue
+                    Button {
+                        selectedTab = tab.rawValue
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                            Text(tab.title)
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+                        .foregroundColor(isSelected ? MimiTheme.accentBlue : MimiTheme.textMuted)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title)
+                }
+            }
+            .background(MimiTheme.bgCard.ignoresSafeArea(edges: .bottom))
+        }
     }
 }
 

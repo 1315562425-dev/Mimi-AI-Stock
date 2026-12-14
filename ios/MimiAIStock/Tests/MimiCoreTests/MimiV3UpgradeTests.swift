@@ -281,4 +281,86 @@ final class MimiV3UpgradeTests: XCTestCase {
         XCTAssertEqual(cfg.model, DeepSeekModelOption.pro.rawValue)
         XCTAssertFalse(cfg.autoAnalyzeFormalPicks)
     }
+
+    // 统一 80 分门槛边界测试：71 / 72 / 79 / 80 / 90+重大风险 / 80+买点不合适 / 80+行情过期 / 80+数据缺失
+    func testUnified80PointThresholdAllBoundaryCases() {
+        let bars = makeUptrendBars(count: 35, endClose: 20.0)
+        let ind = TechnicalIndicators.compute(bars: bars).last!
+        let goodPlan = TradePlan(
+            refClose: 20.0, atr14: 0.4, entryLow: 19.8, entryHigh: 20.4,
+            breakoutPrice: 20.3, pullbackPrice: 19.8, stopLoss: 19.0, takeProfit: 22.5,
+            stopPct: 5.0, rewardRisk: 2.5, invalidCondition: "跌破19.0",
+            suggestedQty: 100, estimatedBuyFee: 5.0, maxPlannedLoss: 140.0
+        )
+
+        for score in [71.0, 72.0, 79.0] {
+            let sb = SafeBuyResearchEngine.assess(
+                code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: goodPlan,
+                sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: false,
+                quantScore: score, sectorPct: 1.5, isDataExpired: false, isDataMissing: false, barsCount: 35
+            )
+            XCTAssertFalse(sb.canBuy, "评分 \(score) 不得进入安心买入")
+        }
+
+        // 80 分且各项达标 -> 可通过安心买入
+        let sb80 = SafeBuyResearchEngine.assess(
+            code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: goodPlan,
+            sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: false,
+            quantScore: 80.0, sectorPct: 1.5, isDataExpired: false, isDataMissing: false, barsCount: 35
+        )
+        XCTAssertTrue(sb80.canBuy)
+
+        // 90 分但存在重大风险 -> 一票否决
+        let sb90Risk = SafeBuyResearchEngine.assess(
+            code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: goodPlan,
+            sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: true, majorRiskNote: "重大公告风险",
+            quantScore: 90.0, sectorPct: 1.5, isDataExpired: false, isDataMissing: false, barsCount: 35
+        )
+        XCTAssertFalse(sb90Risk.canBuy)
+        XCTAssertEqual(sb90Risk.rating, "C")
+
+        // 80 分但买点追高（entryHigh 远低于现价 20.0）
+        let badEntryPlan = TradePlan(
+            refClose: 20.0, atr14: 0.4, entryLow: 17.5, entryHigh: 18.0,
+            breakoutPrice: 18.0, pullbackPrice: 17.5, stopLoss: 16.5, takeProfit: 22.5,
+            stopPct: 17.5, rewardRisk: 2.5, invalidCondition: "跌破16.5",
+            suggestedQty: 100, estimatedBuyFee: 5.0, maxPlannedLoss: 150.0
+        )
+        let sb80BadEntry = SafeBuyResearchEngine.assess(
+            code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: badEntryPlan,
+            sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: false,
+            quantScore: 80.0, sectorPct: 1.5, isDataExpired: false, isDataMissing: false, barsCount: 35
+        )
+        XCTAssertFalse(sb80BadEntry.canBuy)
+
+        // 80 分但行情过期
+        let sb80Expired = SafeBuyResearchEngine.assess(
+            code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: goodPlan,
+            sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: false,
+            quantScore: 80.0, sectorPct: 1.5, isDataExpired: true, isDataMissing: false, barsCount: 35
+        )
+        XCTAssertFalse(sb80Expired.canBuy)
+
+        // 80 分但关键数据缺失（K线<25）
+        let sb80Missing = SafeBuyResearchEngine.assess(
+            code: "600519", name: "贵州茅台", indicatorBar: ind, tradePlan: goodPlan,
+            sectorRank: 2, rsDiffPct: 3.0, hasMajorRisk: false,
+            quantScore: 80.0, sectorPct: 1.5, isDataExpired: false, isDataMissing: true, barsCount: 15
+        )
+        XCTAssertFalse(sb80Missing.canBuy)
+    }
+
+    // 交易计划计算与 100 股整手/2%风控验证
+    func testTradePlanSizingAndFeeMath() {
+        let bars = makeUptrendBars(count: 35, endClose: 20.0)
+        let ind = TechnicalIndicators.compute(bars: bars).last!
+        let plan = TradePlanner.buildPlan(indicatorBar: ind, totalEquity: 100_000, availCash: 100_000)
+        XCTAssertLessThan(plan.stopLoss, plan.entryLow)
+        XCTAssertLessThanOrEqual(plan.entryLow, plan.entryHigh)
+        XCTAssertLessThan(plan.entryHigh, plan.takeProfit)
+        XCTAssertEqual(plan.suggestedQty % 100, 0)
+        XCTAssertGreaterThan(plan.suggestedQty, 0)
+        XCTAssertGreaterThan(plan.estimatedBuyFee, 0)
+        XCTAssertGreaterThanOrEqual(plan.rewardRisk, 2.0)
+    }
 }
