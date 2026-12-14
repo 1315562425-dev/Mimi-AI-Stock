@@ -130,7 +130,7 @@ final class MimiSingleStockTests: XCTestCase {
         XCTAssertEqual(analyzer.listWatchlist().count, 1)
 
         let alerts = SmartAlertService(db: db)
-        let ruleRes = alerts.addRule(code: "300750", name: "宁德时代", type: .idealEntryZone, targetPrice: 198, note: "来源：东财（延迟）")
+        let ruleRes = alerts.addRule(code: "300750", name: "宁德时代", alertType: .idealEntryZone, targetPrice: 198, conditionNote: "来源：东财（延迟）")
         XCTAssertTrue(ruleRes.ok)
         XCTAssertEqual(alerts.listRules().count, 1)
 
