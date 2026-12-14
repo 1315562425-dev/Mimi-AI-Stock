@@ -1,9 +1,8 @@
-import Charts
 import SwiftUI
 
 struct PaperTradingView: View {
     @ObservedObject var vm: AppViewModel
-    @State private var bottomTab: Int = 0 // 0=持仓与曲线, 1=成交记录(左滑删除), 2=交易统计, 3=交易复盘
+    @State private var bottomTab: Int = 0 // 0=持仓, 1=成交记录(左滑删除), 2=交易统计, 3=交易复盘
     @State private var showBuySheet = false
     @State private var showSellSheet = false
     @State private var showCapitalSheet = false
@@ -47,7 +46,7 @@ struct PaperTradingView: View {
                             }
 
                             if bottomTab == 0 {
-                                overviewAndCurveSection
+                                overviewSection
                                 positionsSection
                             } else {
                                 TradeStatisticsAndCurveView(outcome: outcome)
@@ -195,7 +194,7 @@ struct PaperTradingView: View {
     }
 
     @ViewBuilder
-    private var overviewAndCurveSection: some View {
+    private var overviewSection: some View {
         if let d = dash {
             VStack(alignment: .leading, spacing: 8) {
                 Text("模拟账户核心指标（本金 ¥\(String(format: "%.0f", d.initialCapital))）")
@@ -242,20 +241,6 @@ struct PaperTradingView: View {
                         .font(.caption2.bold())
                         .foregroundColor(MimiTheme.accentBlue)
                 }
-            }
-            .cardStyle()
-        }
-
-        if let curve = outcome?.statistics.dailyCurve, !curve.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("资产收益曲线")
-                    .font(.subheadline.bold())
-                    .foregroundColor(.white)
-                Chart(curve) { pt in
-                    LineMark(x: .value("日期", pt.date), y: .value("累计%", pt.cumReturnPct))
-                        .foregroundStyle(MimiTheme.accentBlue)
-                }
-                .frame(height: 130)
             }
             .cardStyle()
         }
