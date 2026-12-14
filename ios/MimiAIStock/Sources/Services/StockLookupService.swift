@@ -53,13 +53,13 @@ public final class StockLookupService {
     }
 
     public static func exchangeDisplayName(for code: String) -> String {
-        switch MarketRules.boardOf(code: code) {
-        case .shMain: return "沪市主板"
-        case .szMain: return "深市主板"
+        let norm = MarketRules.normalizeCode(code)
+        switch MarketRules.boardOf(code: norm) {
+        case .main:
+            return norm.hasPrefix("6") ? "沪市主板" : "深市主板"
         case .chinext: return "创业板"
         case .star: return "科创板"
         case .bj: return "北交所"
-        case .unknown: return "未知市场"
         }
     }
 
