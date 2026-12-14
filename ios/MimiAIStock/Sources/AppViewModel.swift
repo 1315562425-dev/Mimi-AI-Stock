@@ -896,14 +896,15 @@ final class AppViewModel: ObservableObject {
         let mAllow = lastRegime?.allowTrade ?? true
         let mAdvice = lastRegime?.advice ?? "震荡"
 
+        let quoteOk = (quote != nil && quoteRes.error.isEmpty) || quote != nil
         var eval = SingleStockAnalyzerService.evaluate(
             code: code,
             name: resolvedName,
             quote: quote,
             bars: bars,
-            dataSource: quoteRes.ok ? quoteRes.source : "失败",
-            updatedAt: quoteRes.ok ? quoteRes.updatedAt : "--",
-            dataStatus: quoteRes.ok ? quoteRes.statusLabel : "缺失",
+            dataSource: quoteOk ? quoteRes.source : "失败",
+            updatedAt: quoteOk ? quoteRes.updatedAt : "--",
+            dataStatus: quoteOk ? quoteRes.statusLabel : "缺失",
             paperSummary: paperSummary,
             liveInitialCapital: liveInitialCapital,
             liveAvailableCash: liveAvailableCash,
