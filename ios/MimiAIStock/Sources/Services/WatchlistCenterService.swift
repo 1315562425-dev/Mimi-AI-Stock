@@ -110,8 +110,7 @@ public final class WatchlistCenterService {
         }
 
         let scoreDetail = StockScorer.score(
-            code: code, name: name, bars: bars, sectorRank: sectorRank,
-            hasFundFlowData: false, minScore: 60.0
+            indicatorBar: lastInd, sectorRank: sectorRank, minScore: 60.0
         )
         let qScore = scoreDetail.score
         let ma20 = lastInd.ma20 ?? 0
