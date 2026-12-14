@@ -191,16 +191,34 @@ final class MimiV3UpgradeTests: XCTestCase {
         XCTAssertGreaterThan(pos.sellAmount, 0)
     }
 
-    // 13: 独立自选股中心（多分类、移出不误删持仓/交易）
+    // 13: 自选股自动分类（单一主分类、数据不足不进安心买入、移出不误删持仓）
     func testWatchlistCenterMultiCategoryAndSafeRemoval() throws {
         let db = try MimiDatabase(path: ":memory:")
         let ledger = TradeLedgerService(db: db)
         _ = try ledger.addTrade(accountType: .paper, code: "600519", name: "贵州茅台", side: .buy, tradeDate: "2026-12-10", tradeTime: "10:00:00", price: 50.0, qty: 100)
 
         let wl = WatchlistCenterService(db: db)
-        wl.addStock(code: "600519", name: "贵州茅台", source: "首页", categories: [.shortTerm, .holdingWatch], quantScore: 82.0)
+        wl.addStock(code: "600519", name: "贵州茅台", source: "首页", category: .otherWatch, quantScore: 0)
         XCTAssertEqual(wl.listAll().count, 1)
-        XCTAssertEqual(wl.listAll()[0].categories.count, 2)
+
+        // 数据不足（K线<25）禁止归入安心买入
+        let insufficient = WatchlistCenterService.classify(
+            code: "600519", name: "贵州茅台", quote: nil, bars: [],
+            sectorRank: 1, sectorPct: 2.0,
+            dataSource: "eastmoney", dataUpdatedAt: "2026-12-14 15:00:00", isDataExpired: false
+        )
+        XCTAssertEqual(insufficient.category, .otherWatch)
+
+        // ST股自动归入风险预警
+        let stClass = WatchlistCenterService.classify(
+            code: "000001", name: "ST测试", quote: nil, bars: makeUptrendBars(count: 35, endClose: 10.0),
+            sectorRank: 1, sectorPct: 2.0,
+            dataSource: "eastmoney", dataUpdatedAt: "2026-12-14 15:00:00", isDataExpired: false
+        )
+        XCTAssertEqual(stClass.category, .riskWarning)
+
+        let changed = wl.applyClassification(code: "600519", name: "贵州茅台", result: insufficient)
+        XCTAssertFalse(changed)
 
         wl.removeStock(code: "600519")
         XCTAssertEqual(wl.listAll().count, 0)
@@ -209,14 +227,46 @@ final class MimiV3UpgradeTests: XCTestCase {
         XCTAssertEqual(outcome.positions.count, 1)
     }
 
-    // 14: 8类刷新防重与状态记录
-    func testRefreshManagerDeduplication() {
-        let mgr = RefreshManagerService()
-        XCTAssertTrue(mgr.markStarted(.quotes))
-        XCTAssertFalse(mgr.markStarted(.quotes)) // 重复并发被拦截
-        XCTAssertFalse(mgr.canStart(.all))      // 子任务进行中时不允许并发全部刷新
-        mgr.markFinished(.quotes, ok: true, successCount: 3, failCount: 0, dataSource: "eastmoney", usedCache: false, isExpired: false)
-        XCTAssertTrue(mgr.canStart(.all))
+    // 二、28项投研报告四类信息区分与畸形返回兜底
+    func test28ItemEvidenceTypesAndBadFormatFallback() async throws {
+        let db = try MimiDatabase(path: ":memory:")
+        final class MockTransport: DeepSeekHTTPTransport {
+            func postJSON(url: URL, headers: [String : String], body: Data, timeout: TimeInterval) async throws -> (Data, Int) {
+                let badJson = #"{"model":"deepseek-v4-pro","choices":[{"message":{"content":"非JSON纯文本回答"}}],"usage":{"prompt_tokens":50,"completion_tokens":20,"total_tokens":70}}"#
+                return (Data(badJson.utf8), 200)
+            }
+            func getJSON(url: URL, headers: [String : String], timeout: TimeInterval) async throws -> (Data, Int) {
+                return (Data("{}".utf8), 200)
+            }
+        }
+        let mgr = AIProviderManager(db: db, keychain: MemoryKeychainStore(), transport: MockTransport())
+        _ = mgr.saveAPIKey("sk-ds-test", for: .deepseek)
+        mgr.setProviderEnabled(.deepseek, enabled: true)
+        mgr.setProviderEnabled(.openai, enabled: false)
+        mgr.setProviderEnabled(.gemini, enabled: false)
+
+        let orch = JointResearchOrchestrator(db: db, aiManager: mgr)
+        let ctx = JointResearchStockContext(
+            code: "600519", name: "贵州茅台", tradeDate: "2026-12-14",
+            price: 1500.0, pctChg: 1.5, amount: 5.0e9, sector: "白酒",
+            quantScore: 78.0, quantConclusion: "趋势偏多", marketEnv: "震荡",
+            maStructure: "MA5 1490.00 / MA10 1480.00 / MA20 1460.00 / MA60 1420.00",
+            volRatio: "1.25", turnover: "0.45%", relativeStrength: "20日 +4.20%",
+            entryLow: 1470.0, entryHigh: 1505.0, pullbackPrice: 1470.0, breakoutPrice: 1510.0,
+            stopLoss: 1440.0, takeProfit1: 1580.0, takeProfit2: 1650.0,
+            rewardRisk: 2.1, suggestedQty: 100, invalidCondition: "跌破1440.00",
+            dataSource: "eastmoney", dataTimestamp: "2026-12-14 15:00:00"
+        )
+        let rep = await orch.researchStock(context: ctx, selectedModels: [.deepseek], forceRefresh: true)
+        XCTAssertTrue(rep.researchMode.contains("单模型研究"))
+        XCTAssertEqual(rep.itemEvidences?.count, 28)
+        let item1 = rep.itemEvidences?.first { $0.itemNumber == 1 }
+        XCTAssertEqual(item1?.infoType, .objectiveData)
+        XCTAssertTrue(item1?.value.contains("1500.00") == true)
+        let item10 = rep.itemEvidences?.first { $0.itemNumber == 10 }
+        XCTAssertEqual(item10?.infoType, .unavailable)
+        let hist = orch.listHistory(code: "600519")
+        XCTAssertEqual(hist.count, 1)
     }
 
     // 7: DeepSeek 默认 Pro 且禁止静默降级

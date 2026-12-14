@@ -17,11 +17,57 @@ struct WatchlistCenterView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                // 顶部：唯一「刷新分类」按钮 + 刷新结果摘要
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自选股自动分类")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.white)
+                            Text("仅执行行情获取与量化分类，绝不自动调用任何大模型")
+                                .font(.caption2)
+                                .foregroundColor(MimiTheme.textMuted)
+                        }
+                        Spacer()
+                        Button {
+                            Task { await vm.refreshWatchlistClassification() }
+                        } label: {
+                            if vm.isRefreshingWatchlist {
+                                ProgressView().scaleEffect(0.85)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                            } else {
+                                Label("刷新分类", systemImage: "arrow.clockwise")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(MimiTheme.accentBlue)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(8)
+                            }
+                        }
+                        .disabled(vm.isRefreshingWatchlist)
+                    }
+
+                    if let sum = vm.watchlistRefreshSummary {
+                        Divider().background(MimiTheme.border)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("最近刷新：\(sum.refreshedAt) · 来源：\(sum.dataSource) · \(sum.isDataExpired ? "数据已过期" : "数据有效")")
+                                .font(.caption2)
+                                .foregroundColor(sum.isDataExpired ? MimiTheme.warnAmber : MimiTheme.okGreen)
+                            Text("成功 \(sum.successCount) 只 · 失败 \(sum.failCount) 只 · 分类变化 \(sum.changedCount) 只")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.white)
+                            if !sum.failReasons.isEmpty {
+                                Text("失败原因：\(sum.failReasons.joined(separator: "；"))")
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.stockUp)
+                            }
+                        }
+                    }
+                }
+                .cardStyle()
+
                 // 搜索与快捷添加
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("自选股管理中心（底层单一实体，移出不删持仓/成交/研究）")
-                        .font(.caption2)
-                        .foregroundColor(MimiTheme.textMuted)
                     HStack(spacing: 8) {
                         TextField("搜索自选（代码/名称）", text: $searchText)
                             .textFieldStyle(.roundedBorder)
@@ -40,7 +86,7 @@ struct WatchlistCenterView: View {
                         Button("加入自选") {
                             let c = addCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !c.isEmpty else { return }
-                            vm.addStockToWatchlist(code: c, name: "", source: "自选管理中心")
+                            vm.addStockToWatchlist(code: c, name: "", source: "自选股页面")
                             addCodeInput = ""
                         }
                         .font(.caption.bold())
@@ -52,14 +98,15 @@ struct WatchlistCenterView: View {
                 }
                 .cardStyle()
 
-                // 分类筛选
+                // 6 大单一主分类筛选
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         categoryChip(title: "全部(\(vm.watchlistCenterItems.count))", isSelected: selectedCategory == nil) {
                             selectedCategory = nil
                         }
                         ForEach(WatchlistCategory.allCases) { cat in
-                            categoryChip(title: cat.rawValue, isSelected: selectedCategory == cat) {
+                            let cnt = vm.watchlistCenterItems.filter { $0.primaryCategory == cat }.count
+                            categoryChip(title: "\(cat.rawValue)(\(cnt))", isSelected: selectedCategory == cat) {
                                 selectedCategory = cat
                             }
                         }
@@ -67,7 +114,7 @@ struct WatchlistCenterView: View {
                 }
 
                 if items.isEmpty {
-                    Text("当前分类暂无自选股，可从首页、AI选股、Top5、潜力池或个股研究中加入。")
+                    Text("当前分类暂无自选股。可点击「加入自选」或从首页、选股、持仓加入；刷新分类不会删除已添加的股票。")
                         .font(.caption)
                         .foregroundColor(MimiTheme.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,50 +123,70 @@ struct WatchlistCenterView: View {
                     ForEach(items) { item in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("\(item.code) \(item.name)")
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(.white)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(item.code) \(item.name)")
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(.white)
+                                    Text("来源：\(item.addedSource) · 数据时间：\(item.dataUpdatedAt.isEmpty ? item.updatedAt : item.dataUpdatedAt)")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(MimiTheme.textMuted)
+                                }
                                 Spacer()
-                                if item.lastQuantScore > 0 {
-                                    Text(String(format: "量化 %.1f分", item.lastQuantScore))
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(item.lastPrice > 0 ? String(format: "%.2f (%+.2f%%)", item.lastPrice, item.lastPctChg) : "待刷新行情")
                                         .font(.caption.bold().monospacedDigit())
+                                        .foregroundColor(MimiTheme.pnlColor(item.lastPctChg))
+                                    Text(item.lastQuantScore > 0 ? String(format: "量化 %.1f分", item.lastQuantScore) : "未评分")
+                                        .font(.caption2.monospacedDigit())
                                         .foregroundColor(MimiTheme.accentBlue)
                                 }
                             }
-                            Text("来源：\(item.addedSource) · 加入：\(item.addedAt)")
-                                .font(.caption2)
-                                .foregroundColor(MimiTheme.textMuted)
 
-                            // 分类标签（支持点击切换）
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(item.primaryCategory.rawValue)
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(categoryColor(item.primaryCategory).opacity(0.22))
+                                    .foregroundColor(categoryColor(item.primaryCategory))
+                                    .cornerRadius(6)
+                                if let prev = item.previousCategory {
+                                    Text("变化：\(prev.rawValue) → \(item.primaryCategory.rawValue)")
+                                        .font(.caption2.bold())
+                                        .foregroundColor(MimiTheme.warnAmber)
+                                }
+                                Spacer()
+                                Menu("手动改类") {
                                     ForEach(WatchlistCategory.allCases) { cat in
-                                        let has = item.categories.contains(cat)
-                                        Button {
-                                            var updated = item.categories
-                                            if has {
-                                                updated.removeAll { $0 == cat }
-                                            } else {
-                                                updated.append(cat)
-                                            }
-                                            vm.updateWatchlistCategories(code: item.code, categories: updated)
-                                        } label: {
-                                            Text(cat.rawValue)
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                                .background(has ? MimiTheme.accentBlue.opacity(0.25) : MimiTheme.bgMain)
-                                                .foregroundColor(has ? MimiTheme.accentBlue : MimiTheme.textMuted)
-                                                .cornerRadius(5)
+                                        Button(cat.rawValue) {
+                                            vm.updateWatchlistCategory(code: item.code, category: cat)
                                         }
                                     }
                                 }
+                                .font(.caption2)
+                                .foregroundColor(MimiTheme.textMuted)
                             }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("分类理由：\(item.classificationReason)")
+                                    .font(.caption2).foregroundColor(.white)
+                                if !item.keyCondition.isEmpty {
+                                    Text("关键条件：\(item.keyCondition)")
+                                        .font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                                }
+                                if !item.riskHint.isEmpty {
+                                    Text("风险提示：\(item.riskHint)")
+                                        .font(.caption2).foregroundColor(MimiTheme.warnAmber)
+                                }
+                            }
+                            .padding(8)
+                            .background(MimiTheme.bgMain)
+                            .cornerRadius(8)
 
                             HStack(spacing: 10) {
                                 NavigationLink {
                                     SingleStockAnalysisView(vm: vm, initialCode: item.code)
                                 } label: {
-                                    Text("量化分析")
+                                    Text("个股研究")
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 8).padding(.vertical, 5)
                                         .background(MimiTheme.bgElevated)
@@ -152,7 +219,7 @@ struct WatchlistCenterView: View {
             .padding(16)
         }
         .background(MimiTheme.bgMain.ignoresSafeArea())
-        .navigationTitle("自选股中心")
+        .navigationTitle("自选股")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { vm.refreshWatchlistCenter() }
         .sheet(item: $manualAITarget) { item in
@@ -170,6 +237,17 @@ struct WatchlistCenterView: View {
         }
     }
 
+    private func categoryColor(_ cat: WatchlistCategory) -> Color {
+        switch cat {
+        case .safeBuy: return MimiTheme.okGreen
+        case .waitPullback: return MimiTheme.warnAmber
+        case .breakoutWatch: return MimiTheme.accentBlue
+        case .potentialWatch: return Color.purple
+        case .riskWarning: return MimiTheme.stockUp
+        case .otherWatch: return MimiTheme.textMuted
+        }
+    }
+
     private func categoryChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -179,67 +257,5 @@ struct WatchlistCenterView: View {
                 .foregroundColor(isSelected ? .white : MimiTheme.textMuted)
                 .cornerRadius(8)
         }
-    }
-}
-
-struct RefreshCenterView: View {
-    @ObservedObject var vm: AppViewModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("分类手动刷新中心（行情刷新绝不自动调用大模型；全部刷新按依赖顺序防重执行）")
-                    .font(.caption2)
-                    .foregroundColor(MimiTheme.textMuted)
-
-                ForEach(RefreshChannel.allCases) { ch in
-                    let st = vm.refreshStatuses[ch] ?? RefreshChannelStatus(channel: ch)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(ch.rawValue)
-                                .font(.subheadline.bold())
-                                .foregroundColor(.white)
-                            Spacer()
-                            Button {
-                                Task { await vm.runRefresh(ch) }
-                            } label: {
-                                if st.status == .running {
-                                    ProgressView().scaleEffect(0.8)
-                                } else {
-                                    Text("立即刷新")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background(ch == .all ? MimiTheme.okGreen : MimiTheme.accentBlue)
-                                        .foregroundColor(.white)
-                                        .cornerRadius(6)
-                                }
-                            }
-                            .disabled(!vm.refreshManager.canStart(ch))
-                        }
-
-                        HStack(spacing: 10) {
-                            Text("状态：\(st.status.rawValue)")
-                                .foregroundColor(st.status == .failed ? MimiTheme.stockUp : (st.status == .success ? MimiTheme.okGreen : MimiTheme.textMuted))
-                            Text("成功 \(st.successCount) / 失败 \(st.failCount)")
-                                .foregroundColor(MimiTheme.textMuted)
-                            Text(st.usedCache ? "缓存" : "直连")
-                                .foregroundColor(MimiTheme.textMuted)
-                            Text(st.isExpired ? "已过期" : "有效")
-                                .foregroundColor(st.isExpired ? MimiTheme.warnAmber : MimiTheme.okGreen)
-                        }
-                        .font(.caption2.monospacedDigit())
-
-                        Text("上次刷新：\(st.lastRefreshedAt) · 来源：\(st.dataSource)\(st.message.isEmpty ? "" : " · \(st.message)")")
-                            .font(.caption2)
-                            .foregroundColor(MimiTheme.textMuted)
-                    }
-                    .cardStyle()
-                }
-            }
-            .padding(16)
-        }
-        .background(MimiTheme.bgMain.ignoresSafeArea())
-        .navigationTitle("分类刷新中心")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

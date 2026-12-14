@@ -27,7 +27,6 @@ final class AppViewModel: ObservableObject {
     let tradeLedger: TradeLedgerService?
     let stockLookup: StockLookupService?
     let watchlistCenter: WatchlistCenterService?
-    let refreshManager = RefreshManagerService()
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -172,7 +171,8 @@ final class AppViewModel: ObservableObject {
     @Published var industryHeat: [SectorHeatItem] = []
     @Published var conceptHeat: [SectorHeatItem] = []
     @Published var watchlistCenterItems: [WatchlistCenterItem] = []
-    @Published var refreshStatuses: [RefreshChannel: RefreshChannelStatus] = RefreshManagerService().statuses
+    @Published var watchlistRefreshSummary: WatchlistRefreshSummary? = nil
+    @Published var isRefreshingWatchlist: Bool = false
 
     // 实盘/模拟双账户 V2 账本状态（严格隔离）
     @Published var paperLedgerOutcome: AccountReplayOutcome? = nil
@@ -1107,38 +1107,97 @@ final class AppViewModel: ObservableObject {
         let entity = unifiedEntities.first { $0.code == code }
         let m = stockV2Metrics[code]
         let plan = smartTradePlans[code]
-        let price = entity?.price ?? m?.close ?? 0
-        let sl = plan?.stopLoss ?? (price > 0 ? (price * 0.94 * 100).rounded() / 100 : 0)
-        let tp1 = plan?.takeProfit1 ?? (price > 0 ? (price * 1.12 * 100).rounded() / 100 : 0)
-        let tp2 = plan?.takeProfit2 ?? (price > 0 ? (price * 1.18 * 100).rounded() / 100 : 0)
+        // 第一步：获取并整理该股票的真实行情、K线与行业映射（不依赖 top60 缓存）
+        var fetchedQuote: SpotQuote? = nil
+        var dataSourceLabel = entity?.dataSource ?? "未获取"
+        var dataTsLabel = entity?.dataUpdatedAt ?? todayString
+        if let repo {
+            let qRes = await repo.provider.spotQuotes(codes: [code], isTradingDay: repo.isTradingDay())
+            fetchedQuote = qRes.items.first { MarketRules.normalizeCode($0.code) == code } ?? qRes.items.first
+            if qRes.ok {
+                dataSourceLabel = qRes.source
+                dataTsLabel = qRes.fetchedAt
+            }
+        }
+        var histBars: [DailyBar] = []
+        if let repo {
+            histBars = (await repo.getHist(code: code, days: 120)).0
+        }
+
+        // 第二步：量化引擎计算技术指标、趋势、量价、评分和交易计划
+        let lastInd = TechnicalIndicators.compute(bars: histBars).last
+        var mappedSector = entity?.industryMapping.primaryIndustry ?? m?.sector ?? ""
+        if mappedSector.isEmpty || mappedSector == "未接入",
+           let db,
+           let row = try? db.query("SELECT industry FROM stock_industry WHERE code=? LIMIT 1", params: [.text(code)]).first,
+           let ind = row["industry"] as? String {
+            mappedSector = ind
+        }
+        let sectorRank = hotSectors.first(where: { $0.name == mappedSector })?.rank
+
+        let realPrice = fetchedQuote?.price ?? entity?.price ?? m?.close ?? histBars.last?.close ?? 0
+        let realPct = fetchedQuote?.pctChg ?? entity?.pctChg ?? m?.pctChg ?? histBars.last?.pctChg ?? 0
+        let realAmt = fetchedQuote?.amount ?? entity?.amount ?? m?.amount ?? histBars.last?.amount ?? 0
+        let realName = fetchedQuote?.name ?? entity?.name ?? (name.isEmpty ? code : name)
+
+        let freshScoreDetail: StockScoreDetail? = histBars.count >= 25
+            ? StockScorer.score(code: code, name: realName, bars: histBars, sectorRank: sectorRank, hasFundFlowData: false)
+            : nil
+        let freshPlan: TradePlan? = lastInd.map { TradePlanner.buildPlan(indicatorBar: $0) }
+
+        let qScore = freshScoreDetail?.score ?? entity?.quantScore ?? 0
+        let maStr: String = {
+            if let ind = lastInd {
+                return String(format: "MA5 %.2f / MA10 %.2f / MA20 %.2f / MA60 %.2f", ind.ma5 ?? 0, ind.ma10 ?? 0, ind.ma20 ?? 0, ind.ma60 ?? 0)
+            }
+            if let m {
+                return String(format: "MA5 %.2f / MA10 %.2f / MA20 %.2f / MA60 %.2f", m.ma5 ?? 0, m.ma10 ?? 0, m.ma20 ?? 0, m.ma60 ?? 0)
+            }
+            return "计算条件不足（K线不足25日）"
+        }()
+
+        let vrStr: String = (fetchedQuote?.volumeRatio ?? lastInd?.volRatio5 ?? m?.volumeRatio).map { String(format: "%.2f", $0) } ?? "未获取"
+        let turnStr: String = (fetchedQuote?.turnover ?? entity?.turnover ?? m?.turnover).map { String(format: "%.2f%%", $0) } ?? "未获取"
+        let rsStr: String = (lastInd?.ret20 ?? m?.pct20d).map { String(format: "20日 %+.2f%%", $0) } ?? "计算条件不足"
+
+        let eLow = freshPlan?.entryLow ?? plan?.entryLow ?? realPrice
+        let eHigh = freshPlan?.entryHigh ?? plan?.entryHigh ?? realPrice
+        let sl = freshPlan?.stopLoss ?? plan?.stopLoss ?? (realPrice > 0 ? (realPrice * 0.94 * 100).rounded() / 100 : 0)
+        let tp1 = freshPlan?.takeProfit ?? plan?.takeProfit1 ?? (realPrice > 0 ? (realPrice * 1.12 * 100).rounded() / 100 : 0)
+        let tp2 = plan?.takeProfit2 ?? (realPrice > 0 ? (realPrice + max(0.01, realPrice - sl) * 3.0) : 0)
+        let rr = freshPlan?.rewardRisk ?? plan?.rewardRisk ?? 2.0
+        let qty = freshPlan?.suggestedQty ?? plan?.suggestedQty ?? 100
 
         let ctx = JointResearchStockContext(
             code: code,
-            name: entity?.name ?? name,
+            name: realName,
             tradeDate: entity?.tradeDate ?? todayString,
-            price: price,
-            pctChg: entity?.pctChg ?? m?.pctChg ?? 0,
-            amount: entity?.amount ?? m?.amount ?? 0,
-            sector: entity?.industryMapping.primaryIndustry ?? m?.sector ?? "未映射",
-            quantScore: entity?.quantScore ?? 0,
-            quantConclusion: entity?.isFormalPick == true ? "正式精选" : (entity?.notFormalReason ?? "手动联合投研"),
-            marketEnv: marketEnvV2?.regimeLabel ?? (lastRegime?.advice ?? "未知"),
-            maStructure: String(format: "MA5 %.2f / MA10 %.2f / MA20 %.2f / MA60 %.2f", m?.ma5 ?? 0, m?.ma10 ?? 0, m?.ma20 ?? 0, m?.ma60 ?? 0),
-            volRatio: String(format: "%.2f", m?.volumeRatio ?? 1.0),
-            turnover: (entity?.turnover ?? m?.turnover).map { String(format: "%.2f%%", $0) } ?? "--",
-            relativeStrength: m?.pct20d.map { String(format: "20日 %+.2f%%", $0) } ?? "--",
-            entryLow: plan?.entryLow ?? price,
-            entryHigh: plan?.entryHigh ?? price,
-            pullbackPrice: plan?.entryLow ?? price,
-            breakoutPrice: plan?.breakoutPrice ?? price,
+            price: realPrice,
+            pctChg: realPct,
+            amount: realAmt,
+            sector: mappedSector.isEmpty ? "未映射" : mappedSector,
+            quantScore: qScore,
+            quantConclusion: freshScoreDetail.map { $0.hasSignal ? "满足量化信号" : ($0.noBuyReason.isEmpty ? "量化观察" : $0.noBuyReason) }
+                ?? (entity?.isFormalPick == true ? "正式精选" : (entity?.notFormalReason ?? "手动联合投研")),
+            marketEnv: marketEnvV2?.regimeLabel ?? (lastRegime?.advice ?? "大盘环境未评估"),
+            maStructure: maStr,
+            volRatio: vrStr,
+            turnover: turnStr,
+            relativeStrength: rsStr,
+            entryLow: eLow,
+            entryHigh: eHigh,
+            pullbackPrice: freshPlan?.pullbackPrice ?? plan?.entryLow ?? realPrice,
+            breakoutPrice: freshPlan?.breakoutPrice ?? plan?.breakoutPrice ?? realPrice,
             stopLoss: sl,
             takeProfit1: tp1,
             takeProfit2: tp2,
-            rewardRisk: plan?.rewardRisk ?? 2.0,
-            suggestedQty: plan?.suggestedQty ?? 100,
+            rewardRisk: rr,
+            suggestedQty: qty,
             invalidCondition: sl > 0 ? String(format: "跌破 %.2f", sl) : "跌破关键支撑",
-            dataSource: entity?.dataSource ?? coverageReport?.dataSource ?? "行情快照",
-            dataTimestamp: entity?.dataUpdatedAt ?? coverageReport?.updatedAt ?? todayString
+            announcements: "数据源未接入（未接入公告API，严禁编造）",
+            fundFlow: "数据源未接入（未接入实时主力资金流向API，严禁编造）",
+            dataSource: dataSourceLabel,
+            dataTimestamp: dataTsLabel
         )
 
         let rep = await jointOrchestrator.researchStock(
@@ -1149,6 +1208,10 @@ final class AppViewModel: ObservableObject {
         )
         jointReports[code] = rep
         return rep
+    }
+
+    func jointResearchHistory(code: String) -> [JointResearchReport] {
+        jointOrchestrator?.listHistory(code: code) ?? []
     }
 
     func refreshWatchlistCenter() {
@@ -1164,18 +1227,25 @@ final class AppViewModel: ObservableObject {
         guard let watchlistCenter else { return }
         let code = MarketRules.normalizeCode(rawCode)
         let ent = unifiedEntities.first { $0.code == code }
-        let isHeld = liveUnifiedHoldings.contains { $0.code == code } || paperUnifiedHoldings.contains { $0.code == code }
-        var cats = WatchlistCenterService.autoCategories(entity: ent, isHeld: isHeld)
-        if let autoCategory, !cats.contains(autoCategory) {
-            cats.append(autoCategory)
+        let initialCat: WatchlistCategory
+        if let autoCategory {
+            initialCat = autoCategory
+        } else if let ent {
+            if ent.safeBuyCanBuy { initialCat = .safeBuy }
+            else if !ent.riskVetoReason.isEmpty { initialCat = .riskWarning }
+            else if ent.isPotential { initialCat = .potentialWatch }
+            else { initialCat = .otherWatch }
+        } else {
+            initialCat = .otherWatch
         }
         watchlistCenter.addStock(
             code: code,
             name: name.isEmpty ? (ent?.name ?? code) : name,
             source: source,
-            categories: cats,
+            category: initialCat,
             quantScore: ent?.quantScore ?? 0,
-            conclusion: ent?.isFormalPick == true ? "正式精选" : (ent?.notFormalReason ?? "")
+            price: ent?.price ?? 0,
+            pctChg: ent?.pctChg ?? 0
         )
         refreshWatchlistCenter()
         refreshSingleStockLists()
@@ -1187,117 +1257,101 @@ final class AppViewModel: ObservableObject {
         refreshSingleStockLists()
     }
 
-    func updateWatchlistCategories(code: String, categories: [WatchlistCategory]) {
-        watchlistCenter?.updateCategories(code: code, categories: categories)
+    func updateWatchlistCategory(code: String, category: WatchlistCategory) {
+        watchlistCenter?.updateCategory(code: code, category: category)
         refreshWatchlistCenter()
     }
 
-    func runRefresh(_ channel: RefreshChannel) async {
-        guard refreshManager.markStarted(channel) else { return }
-        refreshStatuses = refreshManager.statuses
-        if channel == .all {
-            for step in RefreshManagerService.dependencyOrder {
-                await executeRefreshStep(step)
-            }
-            refreshManager.markFinished(
-                .all, ok: true,
-                successCount: RefreshManagerService.dependencyOrder.count, failCount: 0,
-                dataSource: "全链路按依赖顺序刷新", usedCache: false, isExpired: false,
-                message: "全部刷新完成（未自动调用大模型）"
+    /// 自选股「刷新分类」按钮：只负责行情获取、量化计算和分类，严禁调用任何大模型
+    func refreshWatchlistClassification() async {
+        guard let watchlistCenter, !isRefreshingWatchlist else { return }
+        isRefreshingWatchlist = true
+        defer { isRefreshingWatchlist = false }
+
+        let items = watchlistCenter.listAll()
+        let nowStr = MimiDatabase.nowString()
+        guard !items.isEmpty else {
+            watchlistRefreshSummary = WatchlistRefreshSummary(
+                refreshedAt: nowStr, dataSource: "本地自选", isDataExpired: false,
+                successCount: 0, failCount: 0, changedCount: 0, failReasons: []
             )
-            refreshStatuses = refreshManager.statuses
             return
         }
-        await executeRefreshStep(channel)
-        refreshStatuses = refreshManager.statuses
-    }
 
-    private func executeRefreshStep(_ channel: RefreshChannel) async {
-        switch channel {
-        case .quotes:
-            if let automation {
-                await automation.refreshNow(force: true)
-                refreshManager.markFinished(
-                    .quotes, ok: !automation.isOffline,
-                    successCount: automation.indices.count, failCount: automation.isOffline ? 1 : 0,
-                    dataSource: "指数/快照", usedCache: false, isExpired: automation.isOffline,
-                    message: automation.marketStatusLabel
-                )
+        let codes = items.map { $0.code }
+        let isTD = repo?.isTradingDay() ?? true
+        let qRes: DataResult<SpotQuote>? = await repo?.provider.spotQuotes(codes: codes, isTradingDay: isTD)
+        var quoteMap: [String: SpotQuote] = [:]
+        if let qRes {
+            for q in qRes.items {
+                quoteMap[MarketRules.normalizeCode(q.code)] = q
             }
-        case .market:
-            if let automation {
-                await automation.refreshNow(force: true)
-                let reg = AutopilotEngine.assessMarket(indices: automation.indices)
-                lastRegime = reg
-                marketEnvReport = MarketEnvironmentService.evaluate(indices: automation.indices, regime: reg, hotSectors: hotSectors)
-                refreshManager.markFinished(
-                    .market, ok: !automation.indices.isEmpty,
-                    successCount: automation.indices.count, failCount: automation.indices.isEmpty ? 1 : 0,
-                    dataSource: "市场指数", usedCache: false, isExpired: automation.isOffline,
-                    message: reg.advice
-                )
-            }
-        case .sectors:
-            if let repo {
-                let isTD = repo.isTradingDay()
-                let indRes = await repo.provider.sectorList(kind: "industry", isTradingDay: isTD)
-                let conRes = await repo.provider.sectorList(kind: "concept", isTradingDay: isTD)
-                let scored = indRes.ok ? SectorScoring.score(sectors: indRes.items) : []
-                let scoredCon = conRes.ok ? SectorScoring.score(sectors: conRes.items) : []
-                if !scored.isEmpty { hotSectors = scored }
-                industryHeat = MarketSentimentEngine.buildSectorHeat(kind: "industry", sectors: scored, quotes: [], source: indRes.source, updatedAt: indRes.fetchedAt)
-                conceptHeat = MarketSentimentEngine.buildSectorHeat(kind: "concept", sectors: scoredCon, quotes: [], source: conRes.source, updatedAt: conRes.fetchedAt)
-                refreshManager.markFinished(
-                    .sectors, ok: indRes.ok || conRes.ok,
-                    successCount: scored.count + scoredCon.count, failCount: (indRes.ok ? 0 : 1) + (conRes.ok ? 0 : 1),
-                    dataSource: indRes.source, usedCache: false, isExpired: !(indRes.ok || conRes.ok),
-                    message: "行业 \(scored.count) · 概念 \(scoredCon.count)"
-                )
-            }
-        case .screener:
-            await runFullScreener()
-            refreshManager.markFinished(
-                .screener, ok: !unifiedEntities.isEmpty,
-                successCount: unifiedEntities.count, failCount: unifiedEntities.isEmpty ? 1 : 0,
-                dataSource: coverageReport?.dataSource ?? "全市场扫描", usedCache: false,
-                isExpired: false, message: "正式精选 \(formalPicks.count) 只"
-            )
-        case .watchlist:
-            refreshWatchlistCenter()
-            let codes = watchlistCenterItems.map { $0.code }
-            if let repo, !codes.isEmpty {
-                let qRes = await repo.provider.spotQuotes(codes: codes, isTradingDay: repo.isTradingDay())
-                refreshManager.markFinished(
-                    .watchlist, ok: qRes.ok,
-                    successCount: qRes.items.count, failCount: max(0, codes.count - qRes.items.count),
-                    dataSource: qRes.source, usedCache: false, isExpired: !qRes.ok,
-                    message: "已更新 \(qRes.items.count) 只自选行情"
-                )
-            } else {
-                refreshManager.markFinished(.watchlist, ok: true, successCount: 0, failCount: 0, dataSource: "本地自选", usedCache: true, isExpired: false, message: "自选为空")
-            }
-        case .holdings:
-            await refreshHoldingQuotes(forceRefresh: true)
-            refreshManager.markFinished(
-                .holdings, ok: true,
-                successCount: liveUnifiedHoldings.count + paperUnifiedHoldings.count, failCount: 0,
-                dataSource: "统一账本+实时行情", usedCache: false, isExpired: false,
-                message: holdingQuoteStatusText
-            )
-        case .researchData:
-            refreshSingleStockLists()
-            if let db {
-                restoreUnifiedPoolFromDB(db)
-            }
-            refreshManager.markFinished(
-                .researchData, ok: true,
-                successCount: unifiedEntities.count, failCount: 0,
-                dataSource: "统一研究数据中心", usedCache: true, isExpired: false,
-                message: "研究数据已同步（未调用大模型）"
-            )
-        case .all:
-            break
         }
+        let sectorRankMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.rank) })
+        let sectorPctMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.pctChg) })
+        let isExpired = qRes.map { !$0.ok || $0.statusLabel.contains("过期") } ?? true
+        let dataSource = qRes?.source ?? "本地缓存"
+        let fetchedAt = qRes?.fetchedAt ?? nowStr
+
+        var industryMap: [String: String] = [:]
+        if let db, let rows = try? db.query("SELECT code, industry FROM stock_industry") {
+            for r in rows {
+                if let c = r["code"] as? String, let ind = r["industry"] as? String {
+                    industryMap[MarketRules.normalizeCode(c)] = ind
+                }
+            }
+        }
+
+        var successCnt = 0
+        var failCnt = 0
+        var changedCnt = 0
+        var failReasons: [String] = []
+
+        for item in items {
+            let q = quoteMap[item.code]
+            var bars: [DailyBar] = []
+            if let repo {
+                let hist = await repo.getHist(code: item.code, days: 120)
+                bars = hist.0
+            }
+            if q == nil && bars.isEmpty {
+                failCnt += 1
+                failReasons.append("\(item.code) \(item.name)：行情与历史K线均获取失败")
+            } else {
+                successCnt += 1
+            }
+
+            let sec = industryMap[item.code] ?? ""
+            let result = WatchlistCenterService.classify(
+                code: item.code,
+                name: q?.name ?? item.name,
+                quote: q,
+                bars: bars,
+                sectorRank: sectorRankMap[sec],
+                sectorPct: sectorPctMap[sec],
+                dataSource: dataSource,
+                dataUpdatedAt: fetchedAt,
+                isDataExpired: isExpired
+            )
+            let changed = watchlistCenter.applyClassification(
+                code: item.code,
+                name: q?.name ?? item.name,
+                result: result
+            )
+            if changed { changedCnt += 1 }
+        }
+
+        refreshWatchlistCenter()
+        refreshSingleStockLists()
+        watchlistRefreshSummary = WatchlistRefreshSummary(
+            refreshedAt: nowStr,
+            dataSource: dataSource,
+            isDataExpired: isExpired,
+            successCount: successCnt,
+            failCount: failCnt,
+            changedCount: changedCnt,
+            failReasons: failReasons
+        )
     }
 
     func runManualTop5AIResearch(entity: UnifiedStockEntity, selectedModels: [AIModelKind]) async {

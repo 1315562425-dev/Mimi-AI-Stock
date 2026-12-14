@@ -91,8 +91,42 @@ public struct JointResearchStockContext: Codable, Equatable {
     }
 }
 
+/// 28项报告四种信息类型（严格区分客观事实、量化计算、模型观点与暂缺信息）
+public enum ReportInfoType: String, Codable, Equatable {
+    case objectiveData = "客观数据"
+    case quantCalc = "量化计算"
+    case aiJudgment = "大模型判断"
+    case unavailable = "暂缺/未接入"
+}
+
+/// 严格交易结论状态（禁止仅因高分就直接显示安心买入）
+public enum StrictConclusionStatus: String, Codable, CaseIterable, Equatable {
+    case considerBuy = "可以考虑买入"
+    case waitPullback = "等待回踩"
+    case waitBreakout = "等待突破确认"
+    case continueWatch = "继续观察"
+    case pauseBuy = "暂停买入"
+    case logicInvalid = "逻辑失效"
+}
+
+/// 28项投研报告单项证据与来源元数据
+public struct ResearchItemEvidence: Codable, Equatable, Identifiable {
+    public var id: Int { itemNumber }
+    public let itemNumber: Int
+    public let title: String
+    public let value: String
+    public let infoType: ReportInfoType
+    public let dataSource: String
+    public let dataTime: String
+    public let basis: String
+    public let confidence: String
+    public let dataStatus: String
+    public let unknownReason: String?
+    public let hasConflictOrRisk: Bool
+}
+
 public struct JointResearchReport: Codable, Equatable, Identifiable {
-    public var id: String { "\(code)_\(tradeDate)_\(researchMode)" }
+    public var id: String { "\(code)_\(tradeDate)_\(versionId ?? researchMode)" }
     public let code: String
     public let name: String
     public let tradeDate: String
@@ -146,6 +180,10 @@ public struct JointResearchReport: Codable, Equatable, Identifiable {
     public let dataSource: String
     public let dataTimestamp: String
     public var fromCache: Bool
+    public var versionId: String? = nil
+    public var createdAt: String? = nil
+    public var strictConclusionStatus: String? = nil
+    public var itemEvidences: [ResearchItemEvidence]? = nil
 }
 
 public final class JointResearchOrchestrator {
@@ -253,7 +291,12 @@ public final class JointResearchOrchestrator {
                     round2[kind] = res
                 }
             }
-            let r3Sys = "你是首席裁决官 GPT。请综合三模型第一轮独立结论与第二轮反方质疑进行最终裁决；若任一模型发现重大财务或公告风险，必须暂停买入建议。输出完整28项标准研究报告 JSON。"
+            let r3Sys = """
+            你是首席裁决官 GPT。请综合三模型第一轮独立结论与第二轮反方质疑进行最终裁决；若任一模型发现重大财务或公告风险，必须暂停买入建议。
+            请严格输出 JSON 对象，必须包含以下键：
+            trend(趋势判断), financial_risk(财务与风险判断), catalysts(催化因素), bull_logic(看多逻辑数组), bear_logic(看空逻辑数组), main_risks(主要风险数组), worth_buying_now(布尔), conclusion_status(只能取: 可以考虑买入/等待回踩/等待突破确认/继续观察/暂停买入/逻辑失效), next_day_focus(下一交易日观察重点), final_verdict(最终裁决)。
+            不得编造任何行情价格、成交量、均线或未提供的公告内容。
+            """
             let r3Usr = buildJudgePayload(ctxJSON: contextJSON, round1: round1, round2: round2)
             finalRes = try? await aiManager.callSpecificProvider(judgeModel, systemPrompt: r3Sys, userPrompt: r3Usr, maxTokens: 2000, timeout: 35)
         } else if activeModels.count == 2 {
@@ -268,7 +311,10 @@ public final class JointResearchOrchestrator {
                     round2[kind] = res
                 }
             }
-            let r3Sys = "你是主裁决模型 \(judgeModel.displayName)。请综合双模型独立研究与反方质疑，输出完整28项标准研究报告 JSON。"
+            let r3Sys = """
+            你是主裁决模型 \(judgeModel.displayName)。请综合双模型独立研究与反方质疑进行最终裁决，严格输出 JSON 对象，包含：
+            trend, financial_risk, catalysts, bull_logic(数组), bear_logic(数组), main_risks(数组), worth_buying_now(布尔), conclusion_status(可以考虑买入/等待回踩/等待突破确认/继续观察/暂停买入/逻辑失效), next_day_focus, final_verdict。
+            """
             let r3Usr = buildJudgePayload(ctxJSON: contextJSON, round1: round1, round2: round2)
             finalRes = try? await aiManager.callSpecificProvider(judgeModel, systemPrompt: r3Sys, userPrompt: r3Usr, maxTokens: 2000, timeout: 35)
         } else {
@@ -281,7 +327,11 @@ public final class JointResearchOrchestrator {
             if let res = try? await aiManager.callSpecificProvider(only, systemPrompt: r2Sys, userPrompt: r2Usr, maxTokens: 1200, timeout: 30) {
                 round2[only] = res
             }
-            let r3Sys = "请完成全部15项单模型研究任务（基本面/行业/大盘/板块/技术/量价/公告风险/看多/看空/买入区间/止损止盈/盈亏比/仓位/反方质疑/自我交叉审查/最终裁决），结合前两轮输出修正后的完整28项标准研究报告 JSON。"
+            let r3Sys = """
+            请完成单模型研究任务并严格输出 JSON 对象，包含：
+            trend, financial_risk, catalysts, bull_logic(数组), bear_logic(数组), main_risks(数组), worth_buying_now(布尔), conclusion_status(可以考虑买入/等待回踩/等待突破确认/继续观察/暂停买入/逻辑失效), next_day_focus, final_verdict。
+            若缺乏财报或公告数据，请明确写「数据源未接入」，严禁编造。
+            """
             let r3Usr = buildJudgePayload(ctxJSON: contextJSON, round1: round1, round2: round2)
             finalRes = try? await aiManager.callSpecificProvider(only, systemPrompt: r3Sys, userPrompt: r3Usr, maxTokens: 2000, timeout: 35)
         }
@@ -483,16 +533,64 @@ public final class JointResearchOrchestrator {
             let d = parseDict(r.content)
             return (d["major_risk_found"] as? Bool) == true
         }
+        let llmParsedOk = !fp.isEmpty
+        let modelTag = "\(judgeModel.displayName) (\(aiManager.loadConfig().modelId(for: judgeModel)))"
+        let nowStr = MimiDatabase.nowString()
 
-        var verdict = (fp["final_verdict"] as? String) ?? (fp["decision"] as? String) ?? (majorRisk ? "暂停买入（发现重大风险）" : "观望")
+        var verdict = (fp["final_verdict"] as? String) ?? (fp["decision"] as? String) ?? (majorRisk ? "暂停买入（发现重大风险）" : "继续观察（模型未返回标准裁决字段）")
         if majorRisk && verdict.contains("买入") && !verdict.contains("不") && !verdict.contains("暂停") {
             verdict = "暂停买入（交叉审查发现重大风险）"
         }
 
-        let bullArr = (fp["bull_logic"] as? [String]) ?? ["量化结构支撑"]
-        let bearArr = (fp["bear_logic"] as? [String]) ?? round2.values.map { String($0.content.prefix(120)) }
-        let riskArr = (fp["main_risks"] as? [String]) ?? ["短线波动与止损风险"]
-        let worthNow = majorRisk ? false : ((fp["worth_buying_now"] as? Bool) ?? false)
+        let rawStatus = (fp["conclusion_status"] as? String) ?? ""
+        let strictStatus: String
+        if majorRisk || ctx.quantScore < 50 {
+            strictStatus = StrictConclusionStatus.pauseBuy.rawValue
+        } else if let valid = StrictConclusionStatus(rawValue: rawStatus) {
+            if valid == .considerBuy && ctx.quantScore < 72 {
+                strictStatus = StrictConclusionStatus.continueWatch.rawValue
+            } else {
+                strictStatus = valid.rawValue
+            }
+        } else {
+            strictStatus = ((fp["worth_buying_now"] as? Bool) == true && ctx.quantScore >= 72)
+                ? StrictConclusionStatus.considerBuy.rawValue
+                : StrictConclusionStatus.continueWatch.rawValue
+        }
+
+        let bullArr = (fp["bull_logic"] as? [String]) ?? (llmParsedOk ? ["模型未单列看多条目"] : ["大模型回答不符合JSON格式，已保留量化评分 \(String(format: "%.1f", ctx.quantScore))"])
+        let bearArr = (fp["bear_logic"] as? [String]) ?? (round2.isEmpty ? ["模型未单列看空条目"] : round2.values.map { String($0.content.prefix(120)) })
+        let riskArr = (fp["main_risks"] as? [String]) ?? ["短线波动与止损执行风险"]
+        let worthNow = majorRisk ? false : (((fp["worth_buying_now"] as? Bool) ?? false) && ctx.quantScore >= 72.0)
+
+        let item1 = "\(ctx.name)(\(ctx.code)) · 现价 \(String(format: "%.2f", ctx.price)) (\(String(format: "%+.2f%%", ctx.pctChg)))"
+        let item2 = ctx.sector.isEmpty || ctx.sector == "未映射" ? "数据源未接入或未映射该股所属行业" : ctx.sector
+        let item3 = ctx.marketEnv.isEmpty ? "计算条件不足（未传入大盘环境）" : ctx.marketEnv
+        let item4 = ctx.sector.isEmpty || ctx.sector == "未映射" ? "未映射所属板块（暂无行业归属数据）" : ctx.sector
+        let item5 = (fp["trend"] as? String) ?? "量化评分 \(String(format: "%.1f", ctx.quantScore)) · \(ctx.quantConclusion)"
+        let item6 = ctx.maStructure
+        let item7 = ctx.amount > 0 ? String(format: "成交额 %.2f 亿", ctx.amount / 1e8) : "数据源返回为空（成交额为0）"
+        let item8 = "换手 \(ctx.turnover) · 量比 \(ctx.volRatio)"
+        let item9 = ctx.relativeStrength
+        let item10 = ctx.fundFlow.isEmpty ? "数据源未接入（未接入实时主力资金流向API，不编造）" : ctx.fundFlow
+        let item11 = ctx.announcements.isEmpty ? "数据源未接入（未接入公告API，不编造）" : ctx.announcements
+        let item12 = (fp["financial_risk"] as? String) ?? "数据源未接入（独立财报源暂未接入）"
+        let item15 = (fp["catalysts"] as? String) ?? (llmParsedOk ? "模型未识别出明确短期催化" : "大模型回答不符合格式，无法提取催化")
+        let item26 = (fp["next_day_focus"] as? String) ?? "关注量价配合与理想买点区间 \(String(format: "%.2f~%.2f", ctx.entryLow, ctx.entryHigh))"
+        let item27 = "1日 / 3日 / 5日 / 10日自动追踪收益，不回改历史报告结论"
+
+        let evidences = build28ItemEvidences(
+            ctx: ctx,
+            modelTag: modelTag,
+            nowStr: nowStr,
+            llmParsedOk: llmParsedOk,
+            majorRisk: majorRisk,
+            item1: item1, item2: item2, item3: item3, item4: item4, item5: item5,
+            item6: item6, item7: item7, item8: item8, item9: item9, item10: item10,
+            item11: item11, item12: item12, bullArr: bullArr, bearArr: bearArr,
+            item15: item15, riskArr: riskArr, worthNow: worthNow,
+            item26: item26, item27: item27, verdict: verdict
+        )
 
         return JointResearchReport(
             code: ctx.code, name: ctx.name, tradeDate: ctx.tradeDate,
@@ -507,21 +605,21 @@ public final class JointResearchOrchestrator {
             independentJudgments: round1.mapKeysAndValues { ($0.rawValue, $1.content) },
             crossReviewSummary: round2.mapKeysAndValues { ($0.rawValue, $1.content) },
             finalVerdict: verdict,
-            item1CompanyBasics: (fp["company_basics"] as? String) ?? "\(ctx.name)(\(ctx.code))",
-            item2Industry: (fp["industry"] as? String) ?? (ctx.sector.isEmpty ? "未获取" : ctx.sector),
-            item3MarketEnv: (fp["market_env"] as? String) ?? ctx.marketEnv,
-            item4Sector: ctx.sector.isEmpty ? "未映射" : ctx.sector,
-            item5Trend: (fp["trend"] as? String) ?? "参见均线与量化评分",
-            item6MaStructure: ctx.maStructure,
-            item7VolumeAmount: String(format: "成交额 %.2f 亿", ctx.amount / 1e8),
-            item8TurnoverVolRatio: "换手 \(ctx.turnover) · 量比 \(ctx.volRatio)",
-            item9RelativeStrength: (fp["relative_strength"] as? String) ?? ctx.relativeStrength,
-            item10FundFlow: ctx.fundFlow,
-            item11Announcements: ctx.announcements,
-            item12FinancialRisk: (fp["financial_risk"] as? String) ?? "未获取独立财报源",
+            item1CompanyBasics: item1,
+            item2Industry: item2,
+            item3MarketEnv: item3,
+            item4Sector: item4,
+            item5Trend: item5,
+            item6MaStructure: item6,
+            item7VolumeAmount: item7,
+            item8TurnoverVolRatio: item8,
+            item9RelativeStrength: item9,
+            item10FundFlow: item10,
+            item11Announcements: item11,
+            item12FinancialRisk: item12,
             item13BullLogic: bullArr,
             item14BearLogic: bearArr,
-            item15Catalysts: (fp["catalysts"] as? String) ?? "无独立公告催化",
+            item15Catalysts: item15,
             item16MainRisks: riskArr,
             item17WorthBuyingNow: worthNow,
             item18EntryZone: String(format: "%.2f ~ %.2f", ctx.entryLow, ctx.entryHigh),
@@ -532,15 +630,83 @@ public final class JointResearchOrchestrator {
             item23RewardRisk: ctx.rewardRisk,
             item24SuggestedQty: ctx.suggestedQty,
             item25InvalidCondition: ctx.invalidCondition,
-            item26NextDayFocus: (fp["next_day_focus"] as? String) ?? "关注量价配合与理想买点区间",
-            item27TrackingPlan: "1日 / 3日 / 5日自动追踪收益、MFE 与 MAE",
+            item26NextDayFocus: item26,
+            item27TrackingPlan: item27,
             item28FinalVerdict: verdict,
             totalTokens: totTokens,
             totalCostUSD: totCost,
             dataSource: ctx.dataSource,
             dataTimestamp: ctx.dataTimestamp,
-            fromCache: false
+            fromCache: false,
+            versionId: UUID().uuidString,
+            createdAt: nowStr,
+            strictConclusionStatus: strictStatus,
+            itemEvidences: evidences
         )
+    }
+
+    private func build28ItemEvidences(
+        ctx: JointResearchStockContext,
+        modelTag: String,
+        nowStr: String,
+        llmParsedOk: Bool,
+        majorRisk: Bool,
+        item1: String, item2: String, item3: String, item4: String, item5: String,
+        item6: String, item7: String, item8: String, item9: String, item10: String,
+        item11: String, item12: String, bullArr: [String], bearArr: [String],
+        item15: String, riskArr: [String], worthNow: Bool,
+        item26: String, item27: String, verdict: String
+    ) -> [ResearchItemEvidence] {
+        let src = ctx.dataSource.isEmpty ? "未接入" : ctx.dataSource
+        let ts = ctx.dataTimestamp.isEmpty ? nowStr : ctx.dataTimestamp
+        let hasPrice = ctx.price > 0
+        let hasSector = !ctx.sector.isEmpty && ctx.sector != "未映射"
+        let hasMA = !ctx.maStructure.contains("MA5 0.00")
+
+        return [
+            ResearchItemEvidence(itemNumber: 1, title: "1. 标的与最新行情", value: item1, infoType: hasPrice ? .objectiveData : .unavailable, dataSource: src, dataTime: ts, basis: "行情快照", confidence: hasPrice ? "高" : "不可用", dataStatus: hasPrice ? "有效" : "缺失", unknownReason: hasPrice ? nil : "数据源返回为空", hasConflictOrRisk: !hasPrice),
+            ResearchItemEvidence(itemNumber: 2, title: "2. 所属行业", value: item2, infoType: hasSector ? .objectiveData : .unavailable, dataSource: hasSector ? "stock_industry" : "未接入", dataTime: ts, basis: "行业映射表", confidence: hasSector ? "高" : "不可用", dataStatus: hasSector ? "有效" : "未映射", unknownReason: hasSector ? nil : "数据源未接入该股行业映射", hasConflictOrRisk: !hasSector),
+            ResearchItemEvidence(itemNumber: 3, title: "3. 大盘环境", value: item3, infoType: .quantCalc, dataSource: src, dataTime: ts, basis: "指数与市场情绪量化评估", confidence: "中", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 4, title: "4. 所属板块热度", value: item4, infoType: hasSector ? .objectiveData : .unavailable, dataSource: hasSector ? "sector_rank" : "未接入", dataTime: ts, basis: "板块涨跌与热度排名", confidence: hasSector ? "中" : "不可用", dataStatus: hasSector ? "有效" : "未映射", unknownReason: hasSector ? nil : "数据源未接入", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 5, title: "5. 趋势判断", value: item5, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "均线结构+模型综合研判", confidence: llmParsedOk ? "中" : "低", dataStatus: llmParsedOk ? "已生成" : "格式降级", unknownReason: llmParsedOk ? nil : "大模型回答不符合格式", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 6, title: "6. 均线结构", value: item6, infoType: hasMA ? .objectiveData : .unavailable, dataSource: src, dataTime: ts, basis: "日线收盘价计算MA5/10/20/60", confidence: hasMA ? "高" : "不可用", dataStatus: hasMA ? "有效" : "条件不足", unknownReason: hasMA ? nil : "计算条件不足（K线不足60日或未获取）", hasConflictOrRisk: !hasMA),
+            ResearchItemEvidence(itemNumber: 7, title: "7. 成交额", value: item7, infoType: ctx.amount > 0 ? .objectiveData : .unavailable, dataSource: src, dataTime: ts, basis: "真实成交额字段", confidence: ctx.amount > 0 ? "高" : "不可用", dataStatus: ctx.amount > 0 ? "有效" : "缺失", unknownReason: ctx.amount > 0 ? nil : "数据源返回为空", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 8, title: "8. 换手率与量比", value: item8, infoType: .objectiveData, dataSource: src, dataTime: ts, basis: "行情换手率与5日量比", confidence: "高", dataStatus: ctx.turnover == "--" ? "部分缺失" : "有效", unknownReason: ctx.turnover == "--" ? "数据源未返回换手率" : nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 9, title: "9. 20日相对强度", value: item9, infoType: ctx.relativeStrength != "--" ? .objectiveData : .unavailable, dataSource: src, dataTime: ts, basis: "20日累计涨跌幅计算", confidence: ctx.relativeStrength != "--" ? "高" : "不可用", dataStatus: ctx.relativeStrength != "--" ? "有效" : "条件不足", unknownReason: ctx.relativeStrength == "--" ? "计算条件不足（历史K线不足21日）" : nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 10, title: "10. 主力资金流向", value: item10, infoType: .unavailable, dataSource: "未接入", dataTime: ts, basis: "资金流向接口", confidence: "不可用", dataStatus: "未接入", unknownReason: "数据源未接入（等待接入，严禁编造）", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 11, title: "11. 公告与事件", value: item11, infoType: .unavailable, dataSource: "未接入", dataTime: ts, basis: "公司公告接口", confidence: "不可用", dataStatus: "未接入", unknownReason: "数据源未接入（等待接入，严禁编造）", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 12, title: "12. 财务与经营风险", value: item12, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型风险提示（无独立财报源）", confidence: "低", dataStatus: "仅参考", unknownReason: "独立财报数据源未接入", hasConflictOrRisk: majorRisk),
+            ResearchItemEvidence(itemNumber: 13, title: "13. 看多逻辑", value: bullArr.joined(separator: "；"), infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型多头逻辑归纳", confidence: llmParsedOk ? "中" : "低", dataStatus: llmParsedOk ? "已生成" : "格式降级", unknownReason: llmParsedOk ? nil : "大模型回答不符合格式", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 14, title: "14. 反方看空逻辑", value: bearArr.joined(separator: "；"), infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "第二轮反方交叉质询", confidence: "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: majorRisk),
+            ResearchItemEvidence(itemNumber: 15, title: "15. 短线催化因素", value: item15, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型催化因素研判", confidence: llmParsedOk ? "中" : "低", dataStatus: llmParsedOk ? "已生成" : "未获取", unknownReason: llmParsedOk ? nil : "大模型回答不符合格式", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 16, title: "16. 主要风险清单", value: riskArr.joined(separator: "；"), infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "模型风险识别", confidence: "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: majorRisk),
+            ResearchItemEvidence(itemNumber: 17, title: "17. 当前是否值得买入", value: worthNow ? "满足条件可考虑" : "暂不建议直接买入", infoType: .quantCalc, dataSource: "量化+模型裁决", dataTime: nowStr, basis: "量化≥72且无重大风险否决", confidence: "中", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: !worthNow),
+            ResearchItemEvidence(itemNumber: 18, title: "18. 合理买入区间", value: String(format: "%.2f ~ %.2f", ctx.entryLow, ctx.entryHigh), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "ATR与均线支撑计算", confidence: hasPrice ? "高" : "不可用", dataStatus: hasPrice ? "有效" : "条件不足", unknownReason: hasPrice ? nil : "计算条件不足", hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 19, title: "19. 买入触发信号", value: String(format: "突破 %.2f 或回踩 %.2f", ctx.breakoutPrice, ctx.pullbackPrice), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "前高突破/回踩支撑位", confidence: hasPrice ? "高" : "不可用", dataStatus: hasPrice ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 20, title: "20. 止损位", value: String(format: "%.2f", ctx.stopLoss), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "ATR风控止损线", confidence: ctx.stopLoss > 0 ? "高" : "不可用", dataStatus: ctx.stopLoss > 0 ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 21, title: "21. 第一止盈目标", value: String(format: "%.2f", ctx.takeProfit1), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "风险收益比测算", confidence: ctx.takeProfit1 > 0 ? "高" : "不可用", dataStatus: ctx.takeProfit1 > 0 ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 22, title: "22. 第二止盈目标", value: String(format: "%.2f", ctx.takeProfit2), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "3倍风险空间测算", confidence: ctx.takeProfit2 > 0 ? "高" : "不可用", dataStatus: ctx.takeProfit2 > 0 ? "有效" : "条件不足", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 23, title: "23. 风险收益比", value: String(format: "%.2f : 1", ctx.rewardRisk), infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "(目标-现价)/(现价-止损)", confidence: "高", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: ctx.rewardRisk < 2.0),
+            ResearchItemEvidence(itemNumber: 24, title: "24. 建议股数", value: "\(ctx.suggestedQty) 股", infoType: .quantCalc, dataSource: "2%单笔风控", dataTime: ts, basis: "账户净值2%最大亏损/100股整手", confidence: "高", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 25, title: "25. 逻辑失效条件", value: ctx.invalidCondition, infoType: .quantCalc, dataSource: "TradePlanner", dataTime: ts, basis: "跌破止损或趋势破坏条件", confidence: "高", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 26, title: "26. 下一交易日关注重点", value: item26, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "情景推演（非确定预测）", confidence: "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 27, title: "27. 后续跟踪计划", value: item27, infoType: .quantCalc, dataSource: "SignalTracker", dataTime: nowStr, basis: "1/3/5/10日客观表现追踪", confidence: "高", dataStatus: "有效", unknownReason: nil, hasConflictOrRisk: false),
+            ResearchItemEvidence(itemNumber: 28, title: "28. 最终裁决结论", value: verdict, infoType: .aiJudgment, dataSource: modelTag, dataTime: nowStr, basis: "量化+独立研判+反方交叉审查", confidence: majorRisk ? "高(风控否决)" : "中", dataStatus: "已生成", unknownReason: nil, hasConflictOrRisk: majorRisk)
+        ]
+    }
+
+    public func listHistory(code rawCode: String, limit: Int = 20) -> [JointResearchReport] {
+        let code = MarketRules.normalizeCode(rawCode)
+        let rows = (try? db.query(
+            "SELECT report_json FROM joint_research_reports WHERE code=? ORDER BY id DESC LIMIT ?",
+            params: [.text(code), .int(Int64(limit))]
+        )) ?? []
+        let dec = JSONDecoder()
+        return rows.compactMap { r in
+            guard let json = r["report_json"] as? String,
+                  let data = json.data(using: .utf8) else { return nil }
+            return try? dec.decode(JointResearchReport.self, from: data)
+        }
     }
 }
 

@@ -26,12 +26,12 @@ struct MineView: View {
                         }
 
                         NavigationLink {
-                            RefreshCenterView(vm: vm)
+                            PaperTradingView(vm: vm)
                         } label: {
                             controlCard(
-                                title: "分类刷新中心",
-                                subtitle: "8类独立刷新/防重",
-                                icon: "arrow.clockwise.circle.fill",
+                                title: "模拟交易账户",
+                                subtitle: "同花顺口径模拟盘",
+                                icon: "arrow.left.arrow.right",
                                 tint: MimiTheme.okGreen
                             )
                         }

@@ -732,7 +732,53 @@ struct JointResearchDetailSheet: View {
                     }
                     .cardStyle()
 
-                    DisclosureGroup("一、事实数据（基本面/市场/量价/公告）", isExpanded: .constant(true)) {
+                    if let status = report.strictConclusionStatus {
+                        Text("交易状态结论：\(status)")
+                            .font(.caption.bold())
+                            .foregroundColor(status == "可以考虑买入" ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                            .cardStyle()
+                    }
+
+                    if let evidences = report.itemEvidences, !evidences.isEmpty {
+                        DisclosureGroup("28项投研指标逐项证据与来源（点击展开）", isExpanded: .constant(true)) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(evidences) { ev in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text(ev.title)
+                                                .font(.caption2.bold())
+                                                .foregroundColor(.white)
+                                            Spacer()
+                                            Text(ev.infoType.rawValue)
+                                                .font(.system(size: 9, weight: .bold))
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(infoTypeColor(ev.infoType).opacity(0.2))
+                                                .foregroundColor(infoTypeColor(ev.infoType))
+                                                .cornerRadius(4)
+                                        }
+                                        Text(ev.value)
+                                            .font(.caption2)
+                                            .foregroundColor(ev.infoType == .unavailable ? MimiTheme.warnAmber : .white)
+                                        Text("来源：\(ev.dataSource) · 时间：\(ev.dataTime) · 依据：\(ev.basis) · 可信度：\(ev.confidence)")
+                                            .font(.system(size: 9))
+                                            .foregroundColor(MimiTheme.textMuted)
+                                        if let ur = ev.unknownReason, !ur.isEmpty {
+                                            Text("原因说明：\(ur)")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundColor(MimiTheme.warnAmber)
+                                        }
+                                    }
+                                    .padding(8)
+                                    .background(MimiTheme.bgMain)
+                                    .cornerRadius(8)
+                                }
+                            }
+                            .padding(.top, 6)
+                        }
+                        .cardStyle()
+                    }
+
+                    DisclosureGroup("一、事实数据（基本面/市场/量价/公告）", isExpanded: .constant(false)) {
                         VStack(alignment: .leading, spacing: 6) {
                             row("1. 公司基本情况", report.item1CompanyBasics)
                             row("2. 行业情况", report.item2Industry)
@@ -801,6 +847,15 @@ struct JointResearchDetailSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func infoTypeColor(_ t: ReportInfoType) -> Color {
+        switch t {
+        case .objectiveData: return MimiTheme.okGreen
+        case .quantCalc: return MimiTheme.accentBlue
+        case .aiJudgment: return Color.purple
+        case .unavailable: return MimiTheme.warnAmber
         }
     }
 

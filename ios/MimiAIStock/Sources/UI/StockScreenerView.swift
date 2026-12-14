@@ -809,7 +809,7 @@ private struct Top5WatchReportsSection: View {
                             .cornerRadius(6)
 
                             Button("+ 自选") {
-                                vm.addStockToWatchlist(code: ent.code, name: ent.name, source: "Top5观察池", autoCategory: .shortTerm)
+                                vm.addStockToWatchlist(code: ent.code, name: ent.name, source: "Top5观察池", autoCategory: .breakoutWatch)
                             }
                             .font(.caption2.bold())
                             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -900,7 +900,7 @@ private struct BackupWatchStructuredCard: View {
 
                 Spacer()
                 Button("+ 自选") {
-                    vm.addStockToWatchlist(code: item.code, name: item.name, source: "候补观察", autoCategory: .potential)
+                    vm.addStockToWatchlist(code: item.code, name: item.name, source: "候补观察", autoCategory: .potentialWatch)
                 }
                 .font(.caption2.bold())
                 .foregroundColor(MimiTheme.accentBlue)

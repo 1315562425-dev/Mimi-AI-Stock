@@ -84,29 +84,39 @@ struct ContentView: View {
                     .tag(0)
             }
 
+            NavigationStack {
+                WatchlistCenterView(vm: vm)
+            }
+            .tabItem {
+                Label("自选股", systemImage: "star.fill")
+            }
+            .tag(1)
+
             StockScreenerView(vm: vm)
                 .tabItem {
-                    Label("AI选股", systemImage: "sparkles")
+                    Label("智能选股", systemImage: "sparkles")
                 }
-                .tag(1)
+                .tag(2)
+
+            NavigationStack {
+                SingleStockAnalysisView(vm: vm)
+            }
+            .tabItem {
+                Label("个股研究", systemImage: "magnifyingglass.circle.fill")
+            }
+            .tag(3)
 
             MyHoldingsView(vm: vm)
                 .tabItem {
                     Label("我的持仓", systemImage: "briefcase.fill")
                 }
-                .tag(2)
-
-            PaperTradingView(vm: vm)
-                .tabItem {
-                    Label("模拟交易", systemImage: "arrow.left.arrow.right")
-                }
-                .tag(3)
+                .tag(4)
 
             MineView(vm: vm, stage0Store: stage0Store)
                 .tabItem {
                     Label("我的", systemImage: "person.crop.circle")
                 }
-                .tag(4)
+                .tag(5)
         }
         .tint(MimiTheme.accentBlue)
         .preferredColorScheme(preferredScheme)
@@ -133,28 +143,22 @@ private struct HomeView: View {
                                 .foregroundColor(auto.isOffline ? MimiTheme.warnAmber : MimiTheme.textMuted)
                         }
                         Spacer()
-                        NavigationLink {
-                            WatchlistCenterView(vm: vm)
+                        Button {
+                            Task { await vm.manualRefreshMarket() }
                         } label: {
-                            Label("自选", systemImage: "star.fill")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(MimiTheme.bgCard)
-                                .foregroundColor(MimiTheme.warnAmber)
-                                .cornerRadius(8)
+                            if auto.isRefreshing {
+                                ProgressView().scaleEffect(0.85)
+                            } else {
+                                Label("刷新", systemImage: "arrow.clockwise")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(MimiTheme.accentBlue)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(8)
+                            }
                         }
-                        NavigationLink {
-                            RefreshCenterView(vm: vm)
-                        } label: {
-                            Label("分类刷新", systemImage: "arrow.clockwise")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(MimiTheme.accentBlue)
-                                .foregroundColor(.white)
-                                .cornerRadius(8)
-                        }
+                        .disabled(auto.isRefreshing)
                     }
                     .padding(.horizontal, 2)
 
@@ -362,9 +366,9 @@ private struct HomeView: View {
                     }
                     .cardStyle()
 
-                    // 3. 今日正式精选卡片（点击进入 AI 选股）
+                    // 3. 今日正式精选卡片（点击进入 智能选股）
                     Button {
-                        selectedTab = 1
+                        selectedTab = 2
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -403,9 +407,9 @@ private struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    // 4. 模拟与实盘账户资产及今日盈亏卡片（使用唯一账本数据源）
-                    Button {
-                        selectedTab = 3
+                    // 4. 模拟与实盘账户资产及今日盈亏卡片（点击进入模拟交易）
+                    NavigationLink {
+                        PaperTradingView(vm: vm)
                     } label: {
                         HStack(spacing: 12) {
                             let pDash = vm.paperLedgerOutcome?.dashboard
