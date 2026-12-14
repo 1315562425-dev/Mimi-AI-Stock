@@ -926,14 +926,14 @@ final class AppViewModel: ObservableObject {
                 relativeStrength: m?.pct20d.map { String(format: "20日 %+.2f%%", $0) } ?? "--",
                 entryLow: plan?.entryLow ?? c.tradePlan.entryLow,
                 entryHigh: plan?.entryHigh ?? c.tradePlan.entryHigh,
-                pullbackPrice: plan?.pullbackBuyPrice ?? c.tradePlan.entryLow,
-                breakoutPrice: plan?.breakoutBuyPrice ?? c.tradePlan.entryHigh,
+                pullbackPrice: plan?.entryLow ?? c.tradePlan.entryLow,
+                breakoutPrice: plan?.breakoutPrice ?? c.tradePlan.entryHigh,
                 stopLoss: plan?.stopLoss ?? c.tradePlan.stopLoss,
                 takeProfit1: plan?.takeProfit1 ?? c.tradePlan.takeProfit,
                 takeProfit2: plan?.takeProfit2 ?? (c.close + max(0.01, c.close - c.tradePlan.stopLoss) * 3.0),
                 rewardRisk: plan?.rewardRisk ?? c.tradePlan.rewardRisk,
                 suggestedQty: plan?.suggestedQty ?? c.tradePlan.suggestedQty,
-                invalidCondition: plan?.invalidCondition ?? String(format: "跌破 %.2f", c.tradePlan.stopLoss),
+                invalidCondition: String(format: "跌破 %.2f", plan?.stopLoss ?? c.tradePlan.stopLoss),
                 dataSource: dataSrc,
                 dataTimestamp: dataTs
             )
@@ -951,14 +951,18 @@ final class AppViewModel: ObservableObject {
         }
         let m = stockV2Metrics[item.code]
         let plan = smartTradePlans[item.code]
+        let ev = item.evaluation
+        let sl = plan?.stopLoss ?? ev.stopLoss
+        let tp1 = plan?.takeProfit1 ?? ev.takeProfit
+        let tp2 = plan?.takeProfit2 ?? (item.price + max(0.01, item.price - sl) * 3.0)
         let ctx = JointResearchStockContext(
             code: item.code,
             name: item.name,
             tradeDate: todayString,
-            price: item.close,
-            pctChg: item.pctChg,
+            price: item.price,
+            pctChg: m?.pctChg ?? 0.0,
             amount: m?.amount ?? 0,
-            sector: item.sector,
+            sector: m?.sector ?? "",
             quantScore: item.score,
             quantConclusion: item.score >= 80.0 ? "正式精选候选" : "重点观察",
             marketEnv: marketEnvV2?.regimeLabel ?? "未知",
@@ -966,16 +970,16 @@ final class AppViewModel: ObservableObject {
             volRatio: String(format: "%.2f", m?.volumeRatio ?? 1.0),
             turnover: m?.turnover.map { String(format: "%.2f%%", $0) } ?? "--",
             relativeStrength: m?.pct20d.map { String(format: "20日 %+.2f%%", $0) } ?? "--",
-            entryLow: plan?.entryLow ?? item.entryLow,
-            entryHigh: plan?.entryHigh ?? item.entryHigh,
-            pullbackPrice: plan?.pullbackBuyPrice ?? item.entryLow,
-            breakoutPrice: plan?.breakoutBuyPrice ?? item.entryHigh,
-            stopLoss: plan?.stopLoss ?? item.stopLoss,
-            takeProfit1: plan?.takeProfit1 ?? item.takeProfit,
-            takeProfit2: plan?.takeProfit2 ?? (item.close + max(0.01, item.close - item.stopLoss) * 3.0),
-            rewardRisk: plan?.rewardRisk ?? 2.0,
-            suggestedQty: plan?.suggestedQty ?? 100,
-            invalidCondition: plan?.invalidCondition ?? String(format: "跌破 %.2f", item.stopLoss),
+            entryLow: plan?.entryLow ?? ev.pullbackPrice,
+            entryHigh: plan?.entryHigh ?? ev.breakoutPrice,
+            pullbackPrice: ev.pullbackPrice,
+            breakoutPrice: plan?.breakoutPrice ?? ev.breakoutPrice,
+            stopLoss: sl,
+            takeProfit1: tp1,
+            takeProfit2: tp2,
+            rewardRisk: plan?.rewardRisk ?? ev.rewardRisk,
+            suggestedQty: plan?.suggestedQty ?? ev.qty,
+            invalidCondition: ev.invalidCond.isEmpty ? String(format: "跌破 %.2f", sl) : ev.invalidCond,
             dataSource: coverageReport?.dataSource ?? "行情快照",
             dataTimestamp: coverageReport?.updatedAt ?? todayString
         )

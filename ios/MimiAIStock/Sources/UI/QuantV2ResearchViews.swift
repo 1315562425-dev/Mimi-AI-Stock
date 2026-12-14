@@ -257,21 +257,24 @@ struct SixStrategiesV2View: View {
                 ForEach(matched) { item in
                     let hits = vm.strategyHitsByCode[item.code] ?? []
                     let exp = vm.experimentalScores[item.code]
+                    let metric = vm.stockV2Metrics[item.code]
+                    let sec = metric?.sector ?? ""
+                    let pct = metric?.pctChg ?? 0.0
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(item.code) \(item.name)")
                                     .font(.subheadline.bold())
                                     .foregroundColor(.white)
-                                Text(item.sector.isEmpty ? "行业未映射" : item.sector)
+                                Text(sec.isEmpty ? "行业未映射" : sec)
                                     .font(.caption2)
                                     .foregroundColor(MimiTheme.textMuted)
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(String(format: "%.2f (%+.2f%%)", item.close, item.pctChg))
+                                Text(String(format: "%.2f (%+.2f%%)", item.price, pct))
                                     .font(.caption.bold().monospacedDigit())
-                                    .foregroundColor(MimiTheme.pnlColor(item.pctChg))
+                                    .foregroundColor(MimiTheme.pnlColor(pct))
                                 Text("正式 \(String(format: "%.1f", item.score))分")
                                     .font(.caption2.bold())
                                     .foregroundColor(item.score >= 80 ? MimiTheme.okGreen : MimiTheme.warnAmber)
