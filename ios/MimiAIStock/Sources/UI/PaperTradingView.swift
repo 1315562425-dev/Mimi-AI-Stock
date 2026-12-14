@@ -56,8 +56,9 @@ struct PaperTradingView: View {
                     }
                 }
 
-                // 底部：买入 / 卖出 / 成交记录 / 交易统计 / 交易复盘
+                // 底部：买入 / 卖出 / 成交记录 / 交易统计 / 交易复盘（整体上移约 1.5cm）
                 bottomActionBar
+                    .padding(.bottom, 56)
             }
             .background(MimiTheme.bgMain.ignoresSafeArea())
             .navigationTitle("模拟交易")
