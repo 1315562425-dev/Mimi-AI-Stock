@@ -48,8 +48,20 @@ struct MineView: View {
                 }
                 .listRowBackground(MimiTheme.bgCard)
 
-                // 2. DeepSeek 与行情设置
+                // 2. 大模型统一管理与行情设置
                 Section("AI 模型与行情设置") {
+                    NavigationLink {
+                        MultiAIManagementView(vm: vm)
+                    } label: {
+                        HStack {
+                            Label("大模型管理（GPT / Gemini / DeepSeek）", systemImage: "cpu")
+                            Spacer()
+                            Text("主力：\(vm.multiAIConfig.primary.displayName)")
+                                .font(.caption)
+                                .foregroundColor(MimiTheme.accentBlue)
+                        }
+                    }
+
                     NavigationLink {
                         DeepSeekSettingsView(vm: vm)
                     } label: {
@@ -98,6 +110,168 @@ struct MineView: View {
             .background(MimiTheme.bgMain.ignoresSafeArea())
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+// MARK: - 三大模型统一管理页面（OpenAI GPT / Google Gemini / DeepSeek）
+private struct MultiAIManagementView: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var keyInputs: [AIModelKind: String] = [:]
+    @State private var cfg: MultiAIConfig = MultiAIConfig()
+
+    var body: some View {
+        Form {
+            Section("主力模型与调度策略") {
+                Picker("当前主力模型", selection: $cfg.primary) {
+                    ForEach(AIModelKind.allCases) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                Toggle("启用大模型分析（关闭则仅用本地量化）", isOn: $cfg.autoAIEnabled)
+                Toggle("自动故障切换（仅尝试一次备用链）", isOn: $cfg.autoFailover)
+
+                Stepper("每日总调用上限：\(cfg.dailyCallLimit) 次", value: $cfg.dailyCallLimit, in: 1...100)
+                Stepper("每日总 Token 上限：\(cfg.dailyTokenLimit)", value: $cfg.dailyTokenLimit, in: 5000...500_000, step: 5000)
+
+                Button("保存调度配置") {
+                    vm.saveMultiAIConfig(cfg)
+                }
+                .foregroundColor(MimiTheme.accentBlue)
+            }
+
+            Section("备用模型顺序（故障切换优先级）") {
+                ForEach(Array(cfg.fallbackOrder.enumerated()), id: \.element) { idx, kind in
+                    HStack {
+                        Text("\(idx + 1). \(kind.displayName)")
+                            .font(.subheadline)
+                        Spacer()
+                        if idx > 0 {
+                            Button {
+                                cfg.fallbackOrder.swapAt(idx, idx - 1)
+                                vm.saveMultiAIConfig(cfg)
+                            } label: {
+                                Image(systemName: "arrow.up.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        if idx < cfg.fallbackOrder.count - 1 {
+                            Button {
+                                cfg.fallbackOrder.swapAt(idx, idx + 1)
+                                vm.saveMultiAIConfig(cfg)
+                            } label: {
+                                Image(systemName: "arrow.down.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            ForEach(AIModelKind.allCases) { kind in
+                providerSection(kind)
+            }
+
+            if !vm.multiAITestMessage.isEmpty {
+                Section("最近测试结果") {
+                    Text(vm.multiAITestMessage)
+                        .font(.caption)
+                        .foregroundColor(vm.multiAITestMessage.contains("成功") ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                }
+            }
+
+            Section("隐私、地区合规与安全说明") {
+                Text("1. 所有 API Key 仅由您在本地输入，保存于 iOS Keychain，绝不写入源码、SQLite、日志或 GitHub。")
+                    .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                Text("2. 仅发送脱敏后的行情、量化评分与仓位参数，日志自动脱敏。")
+                    .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                Text("3. 请遵守 OpenAI、Google、DeepSeek 官方支持地区与服务条款；如某服务在当前地区不可用，系统会提示具体原因并切换至已配置的可合法使用模型。")
+                    .font(.caption2).foregroundColor(MimiTheme.textMuted)
+            }
+        }
+        .navigationTitle("大模型管理")
+        .onAppear {
+            vm.refreshMultiAIState()
+            cfg = vm.multiAIConfig
+        }
+    }
+
+    @ViewBuilder
+    private func providerSection(_ kind: AIModelKind) -> some View {
+        let st = vm.multiAIStatuses.first(where: { $0.kind == kind })
+        let enabledBinding = Binding<Bool>(
+            get: { cfg.isEnabled(kind) },
+            set: { val in
+                cfg.enabledProviders[kind.rawValue] = val
+                vm.saveMultiAIConfig(cfg)
+            }
+        )
+        let keyBinding = Binding<String>(
+            get: { keyInputs[kind] ?? "" },
+            set: { keyInputs[kind] = $0 }
+        )
+
+        Section(kind.displayName) {
+            Toggle("启用 \(kind.displayName)", isOn: enabledBinding)
+
+            HStack {
+                Text("配置状态")
+                Spacer()
+                Text(st?.isConfigured == true ? "已配置 (\(st?.maskedKey ?? ""))" : "未配置")
+                    .font(.caption)
+                    .foregroundColor(st?.isConfigured == true ? MimiTheme.okGreen : MimiTheme.warnAmber)
+            }
+
+            if let st {
+                HStack {
+                    Text("最近调用：\(st.lastCallAt)")
+                    Spacer()
+                    Text(st.lastResult)
+                }
+                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+
+                HStack {
+                    Text("今日调用：\(st.callsToday) 次")
+                    Spacer()
+                    Text("Token：\(st.totalTokensToday)")
+                }
+                .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+
+                if !st.lastError.isEmpty {
+                    Text("错误原因：\(st.lastError)")
+                        .font(.caption2).foregroundColor(MimiTheme.warnAmber)
+                }
+            }
+
+            SecureField("输入 \(kind.displayName) API Key", text: keyBinding)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+
+            HStack {
+                Button("保存 Key") {
+                    if vm.saveMultiAIKey(keyInputs[kind] ?? "", for: kind) {
+                        keyInputs[kind] = ""
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("测试连接") {
+                    Task { await vm.testMultiAIConnection(for: kind) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(vm.isTestingMultiAI)
+
+                if st?.isConfigured == true {
+                    Button("删除", role: .destructive) {
+                        vm.deleteMultiAIKey(for: kind)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .font(.caption)
+
+            Text(kind.regionAndComplianceNote)
+                .font(.caption2).foregroundColor(MimiTheme.textMuted)
         }
     }
 }

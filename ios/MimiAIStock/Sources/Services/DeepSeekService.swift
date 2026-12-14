@@ -210,6 +210,7 @@ public final class DeepSeekService {
     private let db: MimiDatabase
     private let keychain: KeychainStoring
     private let transport: DeepSeekHTTPTransport
+    public let providerManager: AIProviderManager
     private let budgetLock = NSLock()
     private var inFlightCalls: Int = 0
 
@@ -221,6 +222,7 @@ public final class DeepSeekService {
         self.db = db
         self.keychain = keychain
         self.transport = transport
+        self.providerManager = AIProviderManager(db: db, keychain: keychain, transport: transport)
     }
 
     // MARK: Keychain 管理（严禁写入源码、SQLite、日志或配置文件）
@@ -518,7 +520,7 @@ public final class DeepSeekService {
                 catalysts: "未获取到可靠新闻/公告数据，仅依据量价与趋势结构。",
                 mainRisks: riskStr,
                 shortTermSuitability: quantScore >= 80 ? "符合 1~5 个交易日短线精选门槛，按计划执行风控。" : "未达到 80 分正式精选门槛，短线确定性一般，建议谨慎或等待。",
-                finalOpinion: "本地规则引擎建议：\(conclusion)（DeepSeek 降级：\(err)）。",
+                finalOpinion: "本地规则引擎建议：\(conclusion)（AI 降级：\(err)）。",
                 newsNotice: "未获取到可靠新闻/公告信息，未将未经核验新闻纳入分析。",
                 modelName: "本地规则引擎",
                 analyzedAt: MimiDatabase.nowString(),
@@ -526,17 +528,6 @@ public final class DeepSeekService {
                 errorMessage: err
             )
         }
-
-        let cfg = loadConfig()
-        guard let apiKey = loadAPIKey() else {
-            return fallbackReport(DeepSeekError.missingAPIKey.localizedDescription)
-        }
-        do {
-            try tryReserveCallSlot(cfg: cfg)
-        } catch {
-            return fallbackReport(error.localizedDescription)
-        }
-        defer { releaseCallSlot() }
 
         let sysPrompt = """
         你是 A 股短线量化交易复核顾问。必须严格基于用户提供的真实行情、量化评分与交易计划进行分析：
@@ -566,17 +557,17 @@ public final class DeepSeekService {
         """
 
         do {
-            let (content, tok) = try await callChatCompletions(
-                apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt
+            let res = try await providerManager.generateJSON(
+                systemPrompt: sysPrompt, userPrompt: userPrompt,
+                cacheKey: "single_\(code)_\(tradeDate)", forceRefresh: forceRefresh
             )
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
-            var cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            var cleaned = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
                 cleaned = String(cleaned[s...e])
             }
             guard let data = cleaned.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return fallbackReport("DeepSeek 返回非有效 JSON")
+                return fallbackReport("\(res.usedProvider.displayName) 返回非有效 JSON")
             }
             let cLogic = (obj["core_logic"] as? String) ?? ""
             let pExpl = (obj["pattern_explanation"] as? String) ?? ""
@@ -585,8 +576,10 @@ public final class DeepSeekService {
             let mRisks = (obj["main_risks"] as? String) ?? ""
             let stSuit = (obj["short_term_suitability"] as? String) ?? ""
             let fOp = (obj["final_opinion"] as? String) ?? ""
+            let failoverPrefix = res.didFailover ? "[\(res.failoverNotice)] " : ""
+            let modelLabel = "\(res.usedProvider.displayName) · \(res.usedModelId)"
             let report = SingleStockAIReport(
-                coreLogic: cLogic,
+                coreLogic: failoverPrefix + cLogic,
                 patternExplanation: pExpl,
                 sectorMarketEnv: secEnv,
                 catalysts: cats,
@@ -594,10 +587,10 @@ public final class DeepSeekService {
                 shortTermSuitability: stSuit,
                 finalOpinion: fOp,
                 newsNotice: "未获取到可靠新闻/公告信息，以上分析仅基于实时行情与量化模型。",
-                modelName: cfg.model,
-                analyzedAt: MimiDatabase.nowString(),
-                origin: .deepseekLive,
-                errorMessage: ""
+                modelName: modelLabel,
+                analyzedAt: res.analyzedAt,
+                origin: res.fromCache ? .deepseekCached : .deepseekLive,
+                errorMessage: res.failoverNotice
             )
             if let encoded = try? JSONEncoder().encode(report), let str = String(data: encoded, encoding: .utf8) {
                 try? db.setKV(cacheKey, value: str)
@@ -625,17 +618,6 @@ public final class DeepSeekService {
         currentPrice: Double,
         diag: HoldingDiagnosis
     ) async -> (ok: Bool, text: String, model: String) {
-        let cfg = loadConfig()
-        guard let apiKey = loadAPIKey() else {
-            return (false, DeepSeekError.missingAPIKey.localizedDescription, "本地规则引擎")
-        }
-        do {
-            try tryReserveCallSlot(cfg: cfg)
-        } catch {
-            return (false, error.localizedDescription, "本地规则引擎")
-        }
-        defer { releaseCallSlot() }
-
         let sysPrompt = """
         你是 A 股持仓风控顾问。请根据提供的持仓与止损止盈参数，输出 JSON 格式的操作建议：
         {"action": "继续持有/逢高减仓/严格止损/分批止盈", "reason": "核心原因", "risk": "主要风险", "next_step": "下一步具体执行建议"}
@@ -643,16 +625,21 @@ public final class DeepSeekService {
         let userPrompt = "请诊断持仓并输出 JSON：\n" + Self.buildHoldingPromptPreview(holding: holding, currentPrice: currentPrice, diag: diag)
 
         do {
-            let (content, tok) = try await callChatCompletions(apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: userPrompt)
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
-            if let data = content.data(using: .utf8),
+            let res = try await providerManager.generateJSON(systemPrompt: sysPrompt, userPrompt: userPrompt, cacheKey: nil, forceRefresh: true)
+            var cleaned = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
+                cleaned = String(cleaned[s...e])
+            }
+            if let data = cleaned.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let action = obj["action"] as? String ?? diag.actionLabel
                 let reason = obj["reason"] as? String ?? ""
                 let risk = obj["risk"] as? String ?? ""
                 let next = obj["next_step"] as? String ?? ""
-                let txt = "【DeepSeek \(cfg.model)】建议：\(action)\n原因：\(reason)\n风险：\(risk)\n下一步：\(next)"
-                return (true, txt, cfg.model)
+                let label = "\(res.usedProvider.displayName) \(res.usedModelId)"
+                let fo = res.didFailover ? "（\(res.failoverNotice)）\n" : ""
+                let txt = "\(fo)【\(label)】建议：\(action)\n原因：\(reason)\n风险：\(risk)\n下一步：\(next)"
+                return (true, txt, label)
             }
             return (false, DeepSeekError.invalidJSONResponse.localizedDescription, "本地规则引擎")
         } catch {
@@ -662,27 +649,26 @@ public final class DeepSeekService {
 
     // MARK: 每日复盘增强（用户主动触发）
     public func summarizeDailyReview(markdown: String) async -> (ok: Bool, text: String) {
-        let cfg = loadConfig()
-        guard let apiKey = loadAPIKey() else {
-            return (false, DeepSeekError.missingAPIKey.localizedDescription)
-        }
-        do {
-            try tryReserveCallSlot(cfg: cfg)
-        } catch {
-            return (false, error.localizedDescription)
-        }
-        defer { releaseCallSlot() }
         let sysPrompt = "你是 A 股短线交易复盘教练。请对今日量化复盘摘要进行点评，输出 JSON：{\"highlight\": \"今日亮点\", \"mistake_or_risk\": \"纪律风险\", \"tomorrow_plan\": \"明日应对策略\"}。"
         let snippet = String(markdown.prefix(1500))
         do {
-            let (content, tok) = try await callChatCompletions(apiKey: apiKey, model: cfg.model, systemPrompt: sysPrompt, userPrompt: "请复盘以下内容并输出 JSON：\n\(snippet)")
-            recordUsage(model: cfg.model, promptTokens: tok.prompt, completionTokens: tok.completion, cacheHitTokens: tok.cacheHit, totalTokens: tok.total)
-            if let data = content.data(using: .utf8),
+            let res = try await providerManager.generateJSON(
+                systemPrompt: sysPrompt,
+                userPrompt: "请复盘以下内容并输出 JSON：\n\(snippet)",
+                cacheKey: nil, forceRefresh: true
+            )
+            var cleaned = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
+                cleaned = String(cleaned[s...e])
+            }
+            if let data = cleaned.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let h = obj["highlight"] as? String ?? ""
                 let r = obj["mistake_or_risk"] as? String ?? ""
                 let t = obj["tomorrow_plan"] as? String ?? ""
-                return (true, "【DeepSeek \(cfg.model) 复盘点评】\n亮点：\(h)\n风控提醒：\(r)\n明日策略：\(t)")
+                let label = "\(res.usedProvider.displayName) \(res.usedModelId)"
+                let fo = res.didFailover ? "（\(res.failoverNotice)）\n" : ""
+                return (true, "\(fo)【\(label) 复盘点评】\n亮点：\(h)\n风控提醒：\(r)\n明日策略：\(t)")
             }
             return (false, DeepSeekError.invalidJSONResponse.localizedDescription)
         } catch {

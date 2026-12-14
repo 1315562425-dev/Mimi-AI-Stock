@@ -15,6 +15,7 @@ final class AppViewModel: ObservableObject {
     let lhbService: LHBAnalyzerService?
     let reviewService: DailyReviewService?
     let deepSeek: DeepSeekService?
+    let aiManager: AIProviderManager?
     let alertService: SmartAlertService?
     let intradayOpportunity: IntradayOpportunityService?
     let holdingCenter: HoldingCenterService?
@@ -71,6 +72,12 @@ final class AppViewModel: ObservableObject {
     @Published var isTestingDeepSeek: Bool = false
     @Published var holdingAIResults: [Int64: String] = [:]
     @Published var dailyReviewAI: String = ""
+
+    // 三大模型统一管理状态
+    @Published var multiAIConfig: MultiAIConfig = MultiAIConfig()
+    @Published var multiAIStatuses: [AIProviderStatus] = []
+    @Published var multiAITestMessage: String = ""
+    @Published var isTestingMultiAI: Bool = false
 
     // 六阶段新增状态
     @Published var smartTradePlans: [String: SmartTradePlan] = [:]
@@ -161,6 +168,7 @@ final class AppViewModel: ObservableObject {
             self.lhbService = lhb
             self.reviewService = review
             self.deepSeek = ds
+            self.aiManager = ds.providerManager
             self.alertService = alerts
             self.intradayOpportunity = intraOpp
             self.holdingCenter = hCenter
@@ -187,6 +195,7 @@ final class AppViewModel: ObservableObject {
             self.lhbService = nil
             self.reviewService = nil
             self.deepSeek = nil
+            self.aiManager = nil
             self.alertService = nil
             self.intradayOpportunity = nil
             self.holdingCenter = nil
@@ -778,6 +787,44 @@ final class AppViewModel: ObservableObject {
         deepSeekMaskedKey = ds.maskedAPIKey()
         deepSeekConfig = ds.loadConfig()
         deepSeekUsage = ds.loadTodayUsage()
+        refreshMultiAIState()
+    }
+
+    // MARK: - 三大模型统一管理（GPT / Gemini / DeepSeek）
+    func refreshMultiAIState() {
+        guard let aiManager else { return }
+        multiAIConfig = aiManager.loadConfig()
+        multiAIStatuses = AIModelKind.allCases.map { aiManager.providerStatus(for: $0) }
+    }
+
+    func saveMultiAIKey(_ key: String, for kind: AIModelKind) -> Bool {
+        guard let aiManager else { return false }
+        let ok = aiManager.saveAPIKey(key, for: kind)
+        refreshDeepSeekState()
+        multiAITestMessage = ok ? "\(kind.displayName) API Key 已安全保存至 iOS Keychain" : "保存失败：Key 不能为空"
+        return ok
+    }
+
+    func deleteMultiAIKey(for kind: AIModelKind) {
+        guard let aiManager else { return }
+        _ = aiManager.deleteAPIKey(for: kind)
+        refreshDeepSeekState()
+        multiAITestMessage = "已从 Keychain 删除 \(kind.displayName) API Key"
+    }
+
+    func saveMultiAIConfig(_ cfg: MultiAIConfig) {
+        guard let aiManager else { return }
+        aiManager.saveConfig(cfg)
+        refreshMultiAIState()
+    }
+
+    func testMultiAIConnection(for kind: AIModelKind) async {
+        guard let aiManager else { return }
+        isTestingMultiAI = true
+        defer { isTestingMultiAI = false }
+        let res = await aiManager.testConnection(for: kind)
+        multiAITestMessage = res.message
+        refreshMultiAIState()
     }
 
     func saveDeepSeekAPIKey(_ key: String) -> Bool {
