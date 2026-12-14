@@ -100,6 +100,11 @@ struct StockScreenerView: View {
                     // 0. 盘中机会（前台定时扫描，严格 80 分门槛）
                     IntradayOpportunitySection(vm: vm)
 
+                    // 0.5 Top5 观察股自动 AI 分析（不要求 80 分，但绝不伪装为正式精选）
+                    if !vm.top5Reports.isEmpty || !vm.top5StatusMessage.isEmpty {
+                        Top5WatchReportsSection(vm: vm)
+                    }
+
                     // 1. 正式精选（≥80分）
                     HStack {
                         Text("正式精选（≥80分）")
@@ -712,5 +717,141 @@ private struct IntradayOpportunityCard: View {
         .padding(10)
         .background(MimiTheme.bgMain)
         .cornerRadius(8)
+    }
+}
+
+private struct Top5WatchReportsSection: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var selectedReport: Top5WatchAIReport? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Top5 观察股自动 AI 分析")
+                    .font(.subheadline.bold())
+                    .foregroundColor(MimiTheme.warnAmber)
+                Spacer()
+                Text("\(vm.top5Reports.count)/5 只")
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundColor(MimiTheme.textMuted)
+            }
+
+            if !vm.top5StatusMessage.isEmpty {
+                Text(vm.top5StatusMessage)
+                    .font(.caption2)
+                    .foregroundColor(vm.top5BudgetPaused ? MimiTheme.stockUp : MimiTheme.textMuted)
+            }
+
+            ForEach(vm.top5Reports) { rep in
+                Button {
+                    selectedReport = rep
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("#\(rep.marketRank) \(rep.name) \(rep.code)")
+                                .font(.subheadline.bold()).foregroundColor(.white)
+                            Text(rep.isFormalPick ? "正式精选" : "观察股")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background((rep.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber).opacity(0.22))
+                                .foregroundColor(rep.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber)
+                                .cornerRadius(4)
+                            Spacer()
+                            Text(String(format: "%.1f分", rep.quantScore))
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundColor(rep.isFormalPick ? MimiTheme.stockUp : .white)
+                        }
+                        HStack {
+                            Text("现价 \(String(format: "%.2f", rep.price)) · AI结论：\(rep.aiConclusion.rawValue)")
+                                .font(.caption2.bold()).foregroundColor(MimiTheme.okGreen)
+                            Spacer()
+                            Text("\(rep.usedProvider)\(rep.fromCache ? "(缓存)" : "")")
+                                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                        }
+                        Text("区间 \(String(format: "%.2f~%.2f", rep.entryLow, rep.entryHigh)) · 止损 \(String(format: "%.2f", rep.stopLoss)) · 止盈1 \(String(format: "%.2f", rep.takeProfit1))")
+                            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                    }
+                    .padding(10)
+                    .background(MimiTheme.bgElevated)
+                    .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .cardStyle()
+        .sheet(item: $selectedReport) { rep in
+            Top5WatchDetailSheet(rep: rep)
+        }
+    }
+}
+
+private struct Top5WatchDetailSheet: View {
+    let rep: Top5WatchAIReport
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("#\(rep.marketRank) \(rep.name) \(rep.code)")
+                                .font(.headline).foregroundColor(.white)
+                            Spacer()
+                            Text(rep.isFormalPick ? "正式精选(≥80)" : "观察股(未达80分)")
+                                .font(.caption.bold())
+                                .foregroundColor(rep.isFormalPick ? MimiTheme.accentBlue : MimiTheme.warnAmber)
+                        }
+                        Text("现价：\(String(format: "%.2f", rep.price)) 元 · 来源：\(rep.dataSource) (\(rep.dataTime))")
+                            .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                        Text("量化评分：\(String(format: "%.1f", rep.quantScore)) 分 · AI结论：\(rep.aiConclusion.rawValue)")
+                            .font(.caption.bold()).foregroundColor(MimiTheme.okGreen)
+                        Text("模型：\(rep.usedProvider) · \(rep.modelName) · \(rep.analyzedAt)\(rep.fromCache ? " [缓存]" : "")")
+                            .font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                        if rep.didFailover && !rep.failoverNotice.isEmpty {
+                            Text("⚠️ \(rep.failoverNotice)").font(.caption2).foregroundColor(MimiTheme.warnAmber)
+                        }
+                    }
+                    .cardStyle()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("量化与技术面摘要").font(.subheadline.bold()).foregroundColor(.white)
+                        Text("趋势：\(rep.trendSummary)").font(.caption2).foregroundColor(.white)
+                        Text("强弱：\(rep.shortTermStrength)").font(.caption2).foregroundColor(.white)
+                        Text("量价资金：\(rep.volumeCapitalNote)").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                        Text("板块：\(rep.sectorNote)").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                        Text("技术：\(rep.technicalSummary)").font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    }
+                    .cardStyle()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("AI 看多 / 看空与风险").font(.subheadline.bold()).foregroundColor(.white)
+                        Text("看多：\(rep.bullReasons.joined(separator: "；"))").font(.caption2).foregroundColor(MimiTheme.stockUp)
+                        Text("看空：\(rep.bearReasons.joined(separator: "；"))").font(.caption2).foregroundColor(MimiTheme.stockDown)
+                        Text("风险：\(rep.mainRisks.joined(separator: "；"))").font(.caption2).foregroundColor(MimiTheme.warnAmber)
+                    }
+                    .cardStyle()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("交易计划（\(rep.holdCycle)）").font(.subheadline.bold()).foregroundColor(.white)
+                        Text(String(format: "买入区间：%.2f ~ %.2f · 回踩参考：%.2f", rep.entryLow, rep.entryHigh, rep.pullbackPrice))
+                            .font(.caption2.monospacedDigit()).foregroundColor(.white)
+                        Text("突破触发：\(rep.breakoutCondition)").font(.caption2).foregroundColor(.white)
+                        Text(String(format: "止损：%.2f · 止盈1：%.2f · 止盈2：%.2f · 盈亏比 %.1f:1", rep.stopLoss, rep.takeProfit1, rep.takeProfit2, rep.rewardRisk))
+                            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.accentBlue)
+                        Text("建议仓位：\(rep.suggestedQty) 股 · 失效条件：\(rep.invalidCondition)")
+                            .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    }
+                    .cardStyle()
+                }
+                .padding(16)
+            }
+            .background(MimiTheme.bgMain.ignoresSafeArea())
+            .navigationTitle("Top5 观察股报告")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
     }
 }

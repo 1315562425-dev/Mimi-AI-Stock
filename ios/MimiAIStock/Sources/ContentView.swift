@@ -162,8 +162,55 @@ private struct HomeView: View {
                                 .foregroundColor(MimiTheme.textMuted)
                                 .lineLimit(2)
                         }
+
+                        if let env = vm.marketEnvReport {
+                            Divider().background(MimiTheme.border)
+                            HStack {
+                                Text("环境风险：\(env.riskTier.rawValue)（\(Int(env.environmentScore))分）")
+                                    .font(.caption.bold())
+                                    .foregroundColor(env.riskTier == .low ? MimiTheme.okGreen : (env.riskTier == .medium ? MimiTheme.warnAmber : MimiTheme.stockUp))
+                                Spacer()
+                            }
+                            Text(env.sentimentStatus)
+                                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                            if let adv = env.dynamicRiskAdvices.first {
+                                Text(adv).font(.caption2).foregroundColor(.white)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("盘中雷达扫描") {
+                                Task { await vm.runIntradayRadarScan() }
+                            }
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(MimiTheme.border).foregroundColor(.white).cornerRadius(6)
+
+                            Button("收盘后全流程") {
+                                Task { await vm.runPostCloseButlerWorkflow() }
+                            }
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(6)
+                        }
+                        if !vm.postCloseStatusText.isEmpty {
+                            Text(vm.postCloseStatusText)
+                                .font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                        }
                     }
                     .cardStyle()
+
+                    if !vm.butlerRiskAlerts.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("智能管家风控提醒（\(vm.butlerRiskAlerts.count)）")
+                                .font(.subheadline.bold()).foregroundColor(MimiTheme.warnAmber)
+                            ForEach(vm.butlerRiskAlerts.prefix(3)) { al in
+                                Text("• [\(al.severity)] \(al.title)：\(al.detail)")
+                                    .font(.caption2).foregroundColor(.white)
+                            }
+                        }
+                        .cardStyle()
+                    }
 
                     // 3. 今日正式精选卡片（点击进入 AI 选股）
                     Button {

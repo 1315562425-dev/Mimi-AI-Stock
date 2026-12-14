@@ -45,6 +45,24 @@ struct MineView: View {
                     } label: {
                         Label("模型自我评估与实验", systemImage: "cpu")
                     }
+
+                    NavigationLink {
+                        AIModelArenaView(vm: vm)
+                    } label: {
+                        Label("AI 模型竞技场（GPT/Gemini/DS）", systemImage: "trophy")
+                    }
+
+                    NavigationLink {
+                        StrategyLabView(vm: vm)
+                    } label: {
+                        Label("量化策略实验室（样本外验证）", systemImage: "flask")
+                    }
+
+                    NavigationLink {
+                        WeeklyButlerView(vm: vm)
+                    } label: {
+                        Label("智能交易管家与周报", systemImage: "shield.checkered")
+                    }
                 }
                 .listRowBackground(MimiTheme.bgCard)
 
@@ -1023,5 +1041,118 @@ private struct SystemDiagSubView: View {
         .background(MimiTheme.bgMain.ignoresSafeArea())
         .navigationTitle("系统诊断")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AIModelArenaView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("基于真实 1日/3日/5日后续走势对比各模型预测准确率，保留全部成功与失败记录。")
+                    .font(.caption2).foregroundColor(MimiTheme.textMuted).cardStyle()
+
+                if vm.arenaStats.isEmpty {
+                    Text("暂无模型预测记录。运行全市场扫描或个股分析后将自动记录快照。")
+                        .font(.caption).foregroundColor(MimiTheme.textMuted).cardStyle()
+                } else {
+                    ForEach(vm.arenaStats) { st in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(st.provider).font(.subheadline.bold()).foregroundColor(.white)
+                                Spacer()
+                                Text("方向准确率 \(String(format: "%.1f%%", st.directionAccuracyPct))")
+                                    .font(.caption.bold().monospacedDigit()).foregroundColor(MimiTheme.accentBlue)
+                            }
+                            Text("样本 \(st.totalPredictions)（已结算 \(st.settledCount)）· 失效率 \(String(format: "%.1f%%", st.invalidRatePct))")
+                                .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                            Text(String(format: "均收益：1日 %+.2f%% | 3日 %+.2f%% | 5日 %+.2f%% | MFE %+.2f%% | MAE %.2f%%",
+                                        st.avgRet1dPct, st.avgRet3dPct, st.avgRet5dPct, st.avgMfePct, st.avgMaePct))
+                                .font(.caption2.monospacedDigit()).foregroundColor(.white)
+                        }
+                        .cardStyle()
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .background(MimiTheme.bgMain.ignoresSafeArea())
+        .navigationTitle("AI 模型竞技场")
+        .onAppear { vm.refreshButlerAndArena() }
+    }
+}
+
+private struct StrategyLabView: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var minScore: Double = 75.0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Stepper("实验最低分阈值：\(Int(minScore)) 分", value: $minScore, in: 60...90, step: 5)
+                        .foregroundColor(.white)
+                    Button("运行 7 大策略样本外验证") {
+                        vm.runStrategyLabSuite(minScore: minScore)
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(MimiTheme.accentBlue).foregroundColor(.white).cornerRadius(8)
+                    Text("实验策略与正式 80 分策略严格隔离，禁止自动覆盖正式策略。")
+                        .font(.caption2).foregroundColor(MimiTheme.warnAmber)
+                }
+                .cardStyle()
+
+                ForEach(vm.strategyLabReports) { rep in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(rep.archetype.rawValue).font(.subheadline.bold()).foregroundColor(.white)
+                            Spacer()
+                            Text("样本外 \(String(format: "%+.2f%%", rep.outOfSampleReturnPct))")
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundColor(MimiTheme.pnlColor(rep.outOfSampleReturnPct))
+                        }
+                        Text(String(format: "交易 %d次 · 胜率 %.1f%% · 盈亏比 %.2f · 最大回撤 %.2f%% · 连亏 %d次",
+                                    rep.tradeCount, rep.winRatePct, rep.profitFactor, rep.maxDrawdownPct, rep.maxConsecutiveLosses))
+                            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                        Text(rep.antiCheatNote).font(.caption2).foregroundColor(MimiTheme.textMuted)
+                    }
+                    .cardStyle()
+                }
+            }
+            .padding(16)
+        }
+        .background(MimiTheme.bgMain.ignoresSafeArea())
+        .navigationTitle("量化策略实验室")
+        .onAppear {
+            if vm.strategyLabReports.isEmpty { vm.runStrategyLabSuite(minScore: minScore) }
+        }
+    }
+}
+
+private struct WeeklyButlerView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let wk = vm.weeklyReport {
+                    Text(wk.markdownSummary)
+                        .font(.caption).foregroundColor(.white).cardStyle()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("盘中智能雷达规则说明")
+                        .font(.subheadline.bold()).foregroundColor(.white)
+                    Text(IntradayRadarService.capabilityDisclaimer)
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                }
+                .cardStyle()
+            }
+            .padding(16)
+        }
+        .background(MimiTheme.bgMain.ignoresSafeArea())
+        .navigationTitle("智能交易管家")
+        .onAppear { vm.refreshButlerAndArena() }
     }
 }

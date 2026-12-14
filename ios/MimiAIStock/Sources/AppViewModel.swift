@@ -20,6 +20,9 @@ final class AppViewModel: ObservableObject {
     let intradayOpportunity: IntradayOpportunityService?
     let holdingCenter: HoldingCenterService?
     let singleStockAnalyzer: SingleStockAnalyzerService?
+    let top5Analyzer: Top5WatchAnalysisService?
+    let radarService: IntradayRadarService?
+    let arenaService: AIModelArenaService?
     private var intradayTimer: Timer?
 
     @Published var initError: String = ""
@@ -131,6 +134,19 @@ final class AppViewModel: ObservableObject {
     @Published var userWatchlist: [UserWatchlistItem] = []
     @Published var stockAnalysisHistory: [StockAnalysisHistoryRecord] = []
 
+    // 六阶段全闭环新增状态（Top5自动AI / 市场环境 / 盘中雷达 / 模型竞技场 / 策略实验室 / 智能管家）
+    @Published var top5Reports: [Top5WatchAIReport] = []
+    @Published var top5BudgetPaused: Bool = false
+    @Published var top5StatusMessage: String = ""
+    @Published var marketEnvReport: MarketEnvironmentReport? = nil
+    @Published var radarEvents: [RadarEvent] = []
+    @Published var arenaStats: [ModelArenaStats] = []
+    @Published var arenaPredictions: [ModelPredictionRecord] = []
+    @Published var strategyLabReports: [StrategyLabReport] = []
+    @Published var butlerRiskAlerts: [ButlerRiskAlert] = []
+    @Published var weeklyReport: WeeklyButlerReport? = nil
+    @Published var postCloseStatusText: String = ""
+
     var todayString: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
@@ -156,6 +172,9 @@ final class AppViewModel: ObservableObject {
             let intraOpp = IntradayOpportunityService(repo: repository, db: database, alertService: alerts)
             let hCenter = HoldingCenterService(db: database)
             let singleAnalyzer = SingleStockAnalyzerService(db: database)
+            let top5Svc = Top5WatchAnalysisService(db: database, aiManager: ds.providerManager)
+            let radarSvc = IntradayRadarService(db: database, alertService: alerts)
+            let arenaSvc = AIModelArenaService(db: database)
             self.db = database
             self.repo = repository
             self.healthService = checker
@@ -173,6 +192,9 @@ final class AppViewModel: ObservableObject {
             self.intradayOpportunity = intraOpp
             self.holdingCenter = hCenter
             self.singleStockAnalyzer = singleAnalyzer
+            self.top5Analyzer = top5Svc
+            self.radarService = radarSvc
+            self.arenaService = arenaSvc
             self.selectedHoldingAccountTab = (try? database.getKV("selected_holding_account_tab")) ?? "live"
             refreshLocalDiagnostics()
             self.signalHistory = tracker.queryHistory()
@@ -200,6 +222,9 @@ final class AppViewModel: ObservableObject {
             self.intradayOpportunity = nil
             self.holdingCenter = nil
             self.singleStockAnalyzer = nil
+            self.top5Analyzer = nil
+            self.radarService = nil
+            self.arenaService = nil
             self.initError = error.localizedDescription
         }
     }
@@ -260,6 +285,11 @@ final class AppViewModel: ObservableObject {
         formalPicks = Array(outcome.watchlist.filter { $0.score >= 80.0 }.prefix(5))
         backupPicks = outcome.watchlist.filter { $0.score >= 75.0 && $0.score < 80.0 }
         screeningDiagnostics = outcome.diagnostics
+        marketEnvReport = MarketEnvironmentService.evaluate(
+            indices: automation?.indices ?? [],
+            regime: outcome.regime,
+            hotSectors: outcome.hotSectors
+        )
 
         // 阶段一：为所有候选生成完整智能交易计划（严格 2% 风险 / 100 股整数倍）
         let cash = paperSummary?.cash ?? 10000.0
@@ -286,7 +316,36 @@ final class AppViewModel: ObservableObject {
             screenProgressText = "量化完成（新增信号 \(saved) 条）"
             signalHistory = signalTracker.queryHistory()
 
-            // 仅对正式精选（3~5只）自动调用 DeepSeek，严禁全市场数千只逐只调用
+            // 重点：Top5 观察股自动调用主力大模型分析（即使 < 80 分也不跳过；正式精选仍严守 80 分门槛）
+            if let top5Analyzer, !outcome.candidates.isEmpty {
+                screenProgressText = "正在为 Top\(min(5, outcome.candidates.count)) 观察股自动生成 AI 分析报告..."
+                let t5 = await top5Analyzer.analyzeTop5(
+                    candidates: outcome.candidates,
+                    tradeDate: outcome.tradeDate,
+                    dataSource: outcome.source,
+                    dataTime: outcome.tradeDate,
+                    regimeAdvice: outcome.regime.advice,
+                    totalEquity: totalEq,
+                    availCash: cash,
+                    forceRefresh: false
+                )
+                top5Reports = t5.reports
+                top5BudgetPaused = t5.budgetPaused
+                top5StatusMessage = t5.statusMessage
+                for rep in t5.reports {
+                    let dir = rep.worthBuying ? "看多" : (rep.aiConclusion == .notRecommended ? "回避" : "观望")
+                    arenaService?.recordPrediction(
+                        tradeDate: rep.tradeDate, code: rep.code, name: rep.name,
+                        provider: rep.usedProvider, modelId: rep.modelName,
+                        quantScore: rep.quantScore, priceAtPred: rep.price,
+                        predictedDirection: dir, stopLoss: rep.stopLoss, takeProfit: rep.takeProfit1
+                    )
+                }
+                refreshDeepSeekState()
+                refreshButlerAndArena()
+            }
+
+            // 仅对正式精选（≥80分）自动同步 DeepSeek 卡片缓存
             if let ds = deepSeek, ds.hasAPIKey(), ds.loadConfig().autoAnalyzeFormalPicks, !formalPicks.isEmpty {
                 screenProgressText = "正在为 \(formalPicks.count) 只正式精选请求 DeepSeek 独立分析..."
                 for item in formalPicks {
@@ -978,5 +1037,96 @@ final class AppViewModel: ObservableObject {
         singleStockResult = eval
         singleStockAnalyzer.saveAnalysisHistory(eval, tradeDate: todayString)
         refreshSingleStockLists()
+    }
+
+    func refreshButlerAndArena() {
+        if let arenaService {
+            arenaStats = arenaService.buildArenaComparison()
+            arenaPredictions = arenaService.listPredictions(limit: 40)
+        }
+        let usage = aiManager?.totalUsageToday() ?? (0, 0)
+        let cfg = aiManager?.loadConfig() ?? MultiAIConfig()
+        butlerRiskAlerts = SmartTradingButlerService.evaluateProactiveRiskWarnings(
+            paperSummary: paperSummary,
+            paperTrades: paperTrades,
+            liveHoldings: liveUnifiedHoldings,
+            paperHoldings: paperUnifiedHoldings,
+            marketEnv: marketEnvReport,
+            aiCallsUsed: usage.calls,
+            aiCallLimit: cfg.dailyCallLimit,
+            aiTokensUsed: usage.tokens,
+            aiTokenLimit: cfg.dailyTokenLimit
+        )
+        weeklyReport = SmartTradingButlerService.generateWeeklyReport(
+            formalPicks: formalPicks,
+            top5Reports: top5Reports,
+            paperSummary: paperSummary,
+            liveHoldings: liveUnifiedHoldings,
+            arenaStats: arenaStats,
+            riskAlerts: butlerRiskAlerts,
+            marketEnv: marketEnvReport
+        )
+    }
+
+    func runStrategyLabSuite(minScore: Double = 75.0) {
+        strategyLabReports = StrategyArchetype.allCases.map { arch in
+            SmartTradingButlerService.runStrategyLabExperiment(
+                archetype: arch,
+                signals: signalHistory,
+                minScore: minScore
+            )
+        }
+    }
+
+    func runIntradayRadarScan() async {
+        guard let radarService, let repo else { return }
+        var targets: [RadarTarget] = []
+        for rep in top5Reports {
+            targets.append(RadarTarget(
+                code: rep.code, name: rep.name, sourceLabel: "Top5观察",
+                entryLow: rep.entryLow, entryHigh: rep.entryHigh,
+                breakoutPrice: rep.entryHigh * 1.01, stopLoss: rep.stopLoss
+            ))
+        }
+        for h in liveUnifiedHoldings {
+            targets.append(RadarTarget(
+                code: h.code, name: h.name, sourceLabel: "实盘持仓",
+                stopLoss: h.stopLoss
+            ))
+        }
+        for h in paperUnifiedHoldings {
+            targets.append(RadarTarget(
+                code: h.code, name: h.name, sourceLabel: "模拟持仓",
+                stopLoss: h.stopLoss
+            ))
+        }
+        let codes = Array(Set(targets.map(\.code)))
+        guard !codes.isEmpty else { return }
+        let res = await repo.spotQuotes(codes: codes, ttl: 10, forceRefresh: true)
+        let evs = await radarService.evaluateTargets(
+            targets: targets,
+            quotes: res.quotes,
+            dataSource: res.source,
+            dataStatus: res.statusLabel
+        )
+        if !evs.isEmpty {
+            radarEvents = Array((evs + radarEvents).prefix(30))
+        }
+    }
+
+    func runPostCloseButlerWorkflow() async {
+        postCloseStatusText = "1/4 正在刷新指数与市场环境..."
+        await automation?.refreshIndices(force: true)
+        postCloseStatusText = "2/4 正在全市场扫描并执行 Top5 自动 AI 分析..."
+        await runFullScreener()
+        postCloseStatusText = "3/4 正在检查持仓风险与生成每日复盘..."
+        await refreshHoldingQuotes(forceRefresh: true)
+        if let reviewService {
+            _ = reviewService.checkAndCatchUp()
+        }
+        refreshBatchDState()
+        runStrategyLabSuite()
+        refreshButlerAndArena()
+        postCloseStatusText = "4/4 收盘后全流程已完成（\(MimiDatabase.nowString())）"
     }
 }

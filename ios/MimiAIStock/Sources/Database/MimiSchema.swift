@@ -10,7 +10,7 @@ public enum MimiSchema {
         "stock_industry", "stock_list", "strategy_versions", "trade_calendar", "trades",
         "user_holdings", "user_trade_actions",
         "price_alerts", "price_alert_history", "experimental_strategies",
-        "holding_diagnosis_history", "user_watchlist", "stock_analysis_history"
+        "holding_diagnosis_history", "user_watchlist", "stock_analysis_history", "ai_model_predictions"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -443,5 +443,28 @@ public enum MimiSchema {
         data_status TEXT DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_stock_analysis_code ON stock_analysis_history(code, id DESC);
+    CREATE TABLE IF NOT EXISTS ai_model_predictions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        quant_score REAL DEFAULT 0,
+        price_at_pred REAL NOT NULL,
+        predicted_direction TEXT NOT NULL,
+        stop_loss REAL DEFAULT 0,
+        take_profit REAL DEFAULT 0,
+        ret_1d REAL,
+        ret_3d REAL,
+        ret_5d REAL,
+        mfe_pct REAL,
+        mae_pct REAL,
+        is_correct INTEGER,
+        plan_triggered INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        UNIQUE(trade_date, code, provider)
+    );
     """
 }
