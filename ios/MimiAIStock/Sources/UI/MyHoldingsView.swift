@@ -38,7 +38,7 @@ struct MyHoldingsView: View {
                 accountTabBar
                 Picker("持仓视图", selection: $subTab) {
                     Text("持仓与强弱榜").tag(0)
-                    Text("交易历史与复盘").tag(1)
+                    Text("交易复盘(左滑删)").tag(1)
                     Text("成交记录(左滑删)").tag(2)
                 }
                 .pickerStyle(.segmented)
@@ -46,7 +46,9 @@ struct MyHoldingsView: View {
                 .padding(.vertical, 8)
                 .background(MimiTheme.bgCard)
 
-                if subTab == 2 {
+                if subTab == 1 {
+                    TradeReviewsSwipeListView(vm: vm, accountType: isLiveTab ? .live : .paper)
+                } else if subTab == 2 {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
                             Button("录入\(isLiveTab ? "实盘" : "模拟")买入") { showLedgerBuy = true }
@@ -499,8 +501,7 @@ struct MyHoldingsView: View {
                     }
                 }
                 Section("实盘持仓明细（支持历史日期时间）") {
-                    TextField("6位股票代码（如 000001）", text: $codeInput).keyboardType(.numberPad)
-                    TextField("股票名称（可选）", text: $nameInput)
+                    StockCodeAutoMatchField(vm: vm, code: $codeInput, name: $nameInput)
                     TextField("买入价格", text: $priceInput).keyboardType(.decimalPad)
                     TextField("买入股数（如 200）", text: $qtyInput).keyboardType(.numberPad)
                     DatePicker("买入日期", selection: $buyDate, in: ...Date(), displayedComponents: .date)

@@ -19,9 +19,11 @@ struct PaperTradingView: View {
                 // 顶部：账户标识 + 核心资产概览
                 topAccountHeader
 
-                // 主内容区（成交记录使用 List 保证微信式 .swipeActions 流畅触发）
+                // 主内容区（成交记录与复盘均使用 List 保证微信式 .swipeActions 流畅触发）
                 if bottomTab == 1 {
                     TradeRecordsSwipeListView(vm: vm, accountType: .paper)
+                } else if bottomTab == 3 {
+                    TradeReviewsSwipeListView(vm: vm, accountType: .paper)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -45,10 +47,8 @@ struct PaperTradingView: View {
                             if bottomTab == 0 {
                                 overviewAndCurveSection
                                 positionsSection
-                            } else if bottomTab == 2 {
-                                TradeStatisticsAndCurveView(outcome: outcome)
                             } else {
-                                tradeReviewsSection
+                                TradeStatisticsAndCurveView(outcome: outcome)
                             }
                         }
                         .padding(16)

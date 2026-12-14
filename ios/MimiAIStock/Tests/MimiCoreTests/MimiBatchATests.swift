@@ -8,7 +8,7 @@ final class MimiBatchATests: XCTestCase {
         let tables = try db.listTables()
         let indexes = try db.listIndexes()
 
-        XCTAssertEqual(tables.count, 41, "必须严格创建 41 张表（含27张基础表+7张升级表+6张V2投研表+1张V2交易账本表）")
+        XCTAssertEqual(tables.count, 42, "必须严格创建 42 张表（含27张基础表+7张升级表+6张V2投研表+2张V2交易账本与复盘表）")
         XCTAssertEqual(Set(tables), Set(MimiSchema.expectedTables), "表名必须与电脑版完全一致")
         XCTAssertEqual(Set(indexes), Set(MimiSchema.expectedIndexes), "索引名必须与电脑版完全一致")
     }

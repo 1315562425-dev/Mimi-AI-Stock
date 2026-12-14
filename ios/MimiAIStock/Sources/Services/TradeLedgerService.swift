@@ -55,6 +55,29 @@ public enum TradeLedgerError: Error, LocalizedError, Equatable {
     }
 }
 
+public struct TradeReviewRecord: Identifiable, Codable, Equatable {
+    public let id: Int64
+    public let accountType: TradeAccountType
+    public let linkedTradeId: Int64
+    public let sourceTradeDeleted: Bool
+    public let code: String
+    public let name: String
+    public let tradeDate: String
+    public let buyReason: String
+    public let sellReason: String
+    public let aiOpinion: String
+    public let actualTrend: String
+    public let followedPlan: Bool
+    public let violatedSL: Bool
+    public let matchedStrategy: Bool
+    public let disciplineNote: String
+    public let lessonSummary: String
+    public let isDeleted: Bool
+    public let deletedAt: String
+    public let createdAt: String
+    public let updatedAt: String
+}
+
 public struct TradeLedgerRecord: Identifiable, Codable, Equatable {
     public let id: Int64
     public let accountType: TradeAccountType
@@ -476,6 +499,11 @@ public final class TradeLedgerService {
             "UPDATE trade_ledger_v2 SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=? AND account_type=?",
             params: [.text(now), .text(now), .int(id), .text(accountType.rawValue)]
         )
+        // 关联复盘：保留复盘记录，但明确标记来源成交记录已删除
+        try? db.execute(
+            "UPDATE trade_reviews_v2 SET source_trade_deleted=1, updated_at=? WHERE linked_trade_id=? AND account_type=?",
+            params: [.text(now), .int(id), .text(accountType.rawValue)]
+        )
         return replayAccount(accountType: accountType, quotes: quotes, asOfDate: evalDate)
     }
 
@@ -498,6 +526,10 @@ public final class TradeLedgerService {
         let now = MimiDatabase.nowString()
         try db.execute(
             "UPDATE trade_ledger_v2 SET is_deleted=0, deleted_at='', updated_at=? WHERE id=? AND account_type=?",
+            params: [.text(now), .int(id), .text(accountType.rawValue)]
+        )
+        try? db.execute(
+            "UPDATE trade_reviews_v2 SET source_trade_deleted=0, updated_at=? WHERE linked_trade_id=? AND account_type=?",
             params: [.text(now), .int(id), .text(accountType.rawValue)]
         )
         return replayAccount(accountType: accountType, quotes: quotes, asOfDate: evalDate)
@@ -898,6 +930,99 @@ public final class TradeLedgerService {
                 updatedAt: (r["updated_at"] as? String) ?? ""
             )
         }
+    }
+
+    // MARK: - 独立交易复盘记录（删除复盘绝不影响成交、持仓、现金或盈亏）
+    @discardableResult
+    public func addReview(
+        accountType: TradeAccountType,
+        linkedTradeId: Int64 = 0,
+        code: String,
+        name: String,
+        tradeDate: String,
+        buyReason: String = "",
+        sellReason: String = "",
+        aiOpinion: String = "",
+        actualTrend: String = "",
+        followedPlan: Bool = true,
+        violatedSL: Bool = false,
+        matchedStrategy: Bool = true,
+        disciplineNote: String = "",
+        lessonSummary: String = ""
+    ) throws -> Int64 {
+        let normCode = MarketRules.normalizeCode(code)
+        guard !normCode.isEmpty else { throw TradeLedgerError.invalidInput("股票代码不能为空") }
+        let now = MimiDatabase.nowString()
+        try db.execute(
+            """
+            INSERT INTO trade_reviews_v2(
+                account_type, linked_trade_id, source_trade_deleted, code, name, trade_date,
+                buy_reason, sell_reason, ai_opinion, actual_trend,
+                followed_plan, violated_sl, matched_strategy,
+                discipline_note, lesson_summary, is_deleted, deleted_at, created_at, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            params: [
+                .text(accountType.rawValue), .int(linkedTradeId), .int(0),
+                .text(normCode), .text(name.isEmpty ? normCode : name), .text(tradeDate),
+                .text(buyReason), .text(sellReason), .text(aiOpinion), .text(actualTrend),
+                .int(followedPlan ? 1 : 0), .int(violatedSL ? 1 : 0), .int(matchedStrategy ? 1 : 0),
+                .text(disciplineNote), .text(lessonSummary), .int(0), .text(""), .text(now), .text(now)
+            ]
+        )
+        let row = (try? db.query("SELECT id FROM trade_reviews_v2 ORDER BY id DESC LIMIT 1"))?.first
+        return (row?["id"] as? Int64) ?? 0
+    }
+
+    public func fetchReviews(accountType: TradeAccountType, includeDeleted: Bool = false) -> [TradeReviewRecord] {
+        let sql = includeDeleted
+            ? "SELECT * FROM trade_reviews_v2 WHERE account_type=? ORDER BY trade_date DESC, id DESC"
+            : "SELECT * FROM trade_reviews_v2 WHERE account_type=? AND is_deleted=0 ORDER BY trade_date DESC, id DESC"
+        let rows = (try? db.query(sql, params: [.text(accountType.rawValue)])) ?? []
+        return rows.map { r in
+            TradeReviewRecord(
+                id: (r["id"] as? Int64) ?? 0,
+                accountType: TradeAccountType(rawValue: (r["account_type"] as? String) ?? "paper") ?? .paper,
+                linkedTradeId: (r["linked_trade_id"] as? Int64) ?? 0,
+                sourceTradeDeleted: ((r["source_trade_deleted"] as? Int64) ?? 0) == 1,
+                code: (r["code"] as? String) ?? "",
+                name: (r["name"] as? String) ?? "",
+                tradeDate: (r["trade_date"] as? String) ?? "",
+                buyReason: (r["buy_reason"] as? String) ?? "",
+                sellReason: (r["sell_reason"] as? String) ?? "",
+                aiOpinion: (r["ai_opinion"] as? String) ?? "",
+                actualTrend: (r["actual_trend"] as? String) ?? "",
+                followedPlan: ((r["followed_plan"] as? Int64) ?? 1) == 1,
+                violatedSL: ((r["violated_sl"] as? Int64) ?? 0) == 1,
+                matchedStrategy: ((r["matched_strategy"] as? Int64) ?? 1) == 1,
+                disciplineNote: (r["discipline_note"] as? String) ?? "",
+                lessonSummary: (r["lesson_summary"] as? String) ?? "",
+                isDeleted: ((r["is_deleted"] as? Int64) ?? 0) == 1,
+                deletedAt: (r["deleted_at"] as? String) ?? "",
+                createdAt: (r["created_at"] as? String) ?? "",
+                updatedAt: (r["updated_at"] as? String) ?? ""
+            )
+        }
+    }
+
+    public func softDeleteReview(id: Int64, accountType: TradeAccountType) throws {
+        let rows = (try? db.query("SELECT id FROM trade_reviews_v2 WHERE id=? AND account_type=? AND is_deleted=0", params: [.int(id), .text(accountType.rawValue)])) ?? []
+        guard !rows.isEmpty else { throw TradeLedgerError.recordNotFound }
+        let now = MimiDatabase.nowString()
+        try db.execute(
+            "UPDATE trade_reviews_v2 SET is_deleted=1, deleted_at=?, updated_at=? WHERE id=? AND account_type=?",
+            params: [.text(now), .text(now), .int(id), .text(accountType.rawValue)]
+        )
+    }
+
+    public func restoreReview(id: Int64, accountType: TradeAccountType) throws {
+        let rows = (try? db.query("SELECT id FROM trade_reviews_v2 WHERE id=? AND account_type=? AND is_deleted=1", params: [.int(id), .text(accountType.rawValue)])) ?? []
+        guard !rows.isEmpty else { throw TradeLedgerError.recordNotFound }
+        let now = MimiDatabase.nowString()
+        try db.execute(
+            "UPDATE trade_reviews_v2 SET is_deleted=0, deleted_at='', updated_at=? WHERE id=? AND account_type=?",
+            params: [.text(now), .int(id), .text(accountType.rawValue)]
+        )
     }
 
     private func todayString() -> String {

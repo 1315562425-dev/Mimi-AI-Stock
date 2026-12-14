@@ -13,7 +13,7 @@ public enum MimiSchema {
         "holding_diagnosis_history", "user_watchlist", "stock_analysis_history", "ai_model_predictions",
         "funnel_pool", "strategy_signals", "potential_pool",
         "safe_buy_research", "joint_research_reports", "ai_provider_metrics",
-        "trade_ledger_v2"
+        "trade_ledger_v2", "trade_reviews_v2"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -21,7 +21,7 @@ public enum MimiSchema {
         "idx_sig_hist_date", "idx_trades_status", "idx_user_actions_hid",
         "idx_stock_analysis_code",
         "idx_funnel_date", "idx_strat_sig_date", "idx_joint_res_date",
-        "idx_trade_ledger_v2_acct"
+        "idx_trade_ledger_v2_acct", "idx_trade_reviews_v2_acct"
     ]
 
     public static let sql: String = """
@@ -616,5 +616,28 @@ public enum MimiSchema {
         updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_trade_ledger_v2_acct ON trade_ledger_v2(account_type, is_deleted, trade_date, trade_time);
+    CREATE TABLE IF NOT EXISTS trade_reviews_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_type TEXT NOT NULL DEFAULT 'paper',
+        linked_trade_id INTEGER DEFAULT 0,
+        source_trade_deleted INTEGER DEFAULT 0,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        buy_reason TEXT DEFAULT '',
+        sell_reason TEXT DEFAULT '',
+        ai_opinion TEXT DEFAULT '',
+        actual_trend TEXT DEFAULT '',
+        followed_plan INTEGER DEFAULT 1,
+        violated_sl INTEGER DEFAULT 0,
+        matched_strategy INTEGER DEFAULT 1,
+        discipline_note TEXT DEFAULT '',
+        lesson_summary TEXT DEFAULT '',
+        is_deleted INTEGER DEFAULT 0,
+        deleted_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_trade_reviews_v2_acct ON trade_reviews_v2(account_type, is_deleted, trade_date);
     """
 }

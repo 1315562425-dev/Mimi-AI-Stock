@@ -406,8 +406,7 @@ struct LedgerBuySheet: View {
                 }
 
                 Section("\(accountType.displayName) · 买入信息") {
-                    TextField("股票代码（如 600519）", text: $code)
-                    TextField("股票名称", text: $name)
+                    StockCodeAutoMatchField(vm: vm, code: $code, name: $name)
                     TextField("买入价格", text: $priceStr).keyboardType(.decimalPad)
                     Stepper("买入数量：\(qty) 股", value: $qty, in: 100...1_000_000, step: 100)
                     DatePicker("买入日期（支持历史补录）", selection: $tradeDate, displayedComponents: .date)
@@ -692,5 +691,371 @@ struct TradeStatisticsAndCurveView: View {
         .padding(8)
         .background(MimiTheme.bgMain)
         .cornerRadius(8)
+    }
+}
+
+// MARK: - 6. 证券软件级股票代码/名称自动匹配输入组件
+
+struct StockCodeAutoMatchField: View {
+    @ObservedObject var vm: AppViewModel
+    @Binding var code: String
+    @Binding var name: String
+
+    @State private var queryText: String = ""
+    @State private var candidates: [StockMatchItem] = []
+    @State private var matchedItem: StockMatchItem? = nil
+    @State private var statusMessage: String = ""
+    @State private var isSearching: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("输入股票代码或名称（如 600519 / 茅台）", text: $queryText)
+                    .autocapitalization(.allCharacters)
+                    .disableAutocorrection(true)
+                    .onChange(of: queryText) { newVal in
+                        handleQueryChange(newVal)
+                    }
+                if isSearching {
+                    ProgressView().scaleEffect(0.75)
+                }
+            }
+
+            if let hit = matchedItem {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.okGreen)
+                    Text("\(hit.code) \(hit.name)")
+                        .font(.caption.bold())
+                        .foregroundColor(MimiTheme.okGreen)
+                    Text("· \(hit.exchangeLabel) (\(hit.source))")
+                        .font(.caption2)
+                        .foregroundColor(MimiTheme.textMuted)
+                }
+            } else if !statusMessage.isEmpty {
+                Text(statusMessage)
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.warnAmber)
+            }
+
+            if !candidates.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(candidates.prefix(6)) { item in
+                        Button {
+                            selectCandidate(item)
+                        } label: {
+                            HStack {
+                                Text("\(item.code) \(item.name)")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Text(item.exchangeLabel)
+                                    .font(.caption2)
+                                    .foregroundColor(MimiTheme.accentBlue)
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .background(MimiTheme.bgMain)
+                            .cornerRadius(6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack {
+                Text("已匹配名称：")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+                Text(name.isEmpty ? "未匹配" : "\(name) (\(code))")
+                    .font(.caption2.bold())
+                    .foregroundColor(name.isEmpty ? MimiTheme.textMuted : .white)
+            }
+        }
+        .onAppear {
+            if !code.isEmpty && queryText.isEmpty {
+                queryText = code
+            }
+        }
+        .onChange(of: code) { newCode in
+            if newCode != queryText && !newCode.isEmpty && matchedItem?.code != newCode {
+                queryText = newCode
+            }
+        }
+    }
+
+    private func handleQueryChange(_ newVal: String) {
+        let trimmed = newVal.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 修改代码时必须清空旧名称，严禁沿用旧名称
+        if let prev = matchedItem, StockLookupService.normalizeInput(trimmed) != prev.code {
+            matchedItem = nil
+            name = ""
+            code = StockLookupService.normalizeInput(trimmed)
+        } else if trimmed.isEmpty {
+            matchedItem = nil
+            name = ""
+            code = ""
+            candidates = []
+            statusMessage = ""
+            return
+        }
+
+        guard let svc = vm.stockLookup else { return }
+        switch svc.searchLocal(query: trimmed) {
+        case .matched(let item):
+            selectCandidate(item)
+        case .candidates(let list):
+            candidates = list
+            statusMessage = list.isEmpty ? "" : "请点击下方候选股票确认"
+        case .notFound(let msg):
+            candidates = []
+            matchedItem = nil
+            name = ""
+            code = StockLookupService.normalizeInput(trimmed)
+            statusMessage = msg
+            let norm = StockLookupService.normalizeInput(trimmed)
+            if norm.count == 6 && norm.allSatisfy({ $0.isNumber }) {
+                isSearching = true
+                Task {
+                    let remote = await svc.resolve(query: trimmed)
+                    await MainActor.run {
+                        isSearching = false
+                        // 确保输入未被用户再次修改
+                        if StockLookupService.normalizeInput(queryText) == norm {
+                            switch remote {
+                            case .matched(let item):
+                                selectCandidate(item)
+                            case .candidates(let list):
+                                candidates = list
+                            case .notFound(let errMsg):
+                                statusMessage = errMsg
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func selectCandidate(_ item: StockMatchItem) {
+        matchedItem = item
+        code = item.code
+        name = item.name
+        candidates = []
+        statusMessage = ""
+    }
+}
+
+// MARK: - 7. 独立交易复盘左滑删除列表（实盘与模拟独立隔离）
+
+struct TradeReviewsSwipeListView: View {
+    @ObservedObject var vm: AppViewModel
+    let accountType: TradeAccountType
+
+    @State private var pendingDeleteReview: TradeReviewRecord? = nil
+    @State private var showAddReviewSheet = false
+
+    private var reviews: [TradeReviewRecord] {
+        accountType == .paper ? vm.paperReviews : vm.liveReviews
+    }
+
+    private var lastDeleted: TradeReviewRecord? {
+        accountType == .paper ? vm.lastDeletedPaperReview : vm.lastDeletedLiveReview
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("\(accountType.displayName) · 独立交易复盘（删除不影响成交与持仓）")
+                    .font(.caption2.bold())
+                    .foregroundColor(accountType == .paper ? MimiTheme.accentBlue : MimiTheme.warnAmber)
+                Spacer()
+                Button("+ 新增复盘") {
+                    showAddReviewSheet = true
+                }
+                .font(.caption2.bold())
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(MimiTheme.accentBlue)
+                .foregroundColor(.white)
+                .cornerRadius(6)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(MimiTheme.bgCard)
+
+            if let del = lastDeleted {
+                HStack {
+                    Text("已删除 \(del.name)(\(del.code)) 的复盘记录")
+                        .font(.caption2)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button("撤销删除") {
+                        vm.restoreLedgerReview(del)
+                    }
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(MimiTheme.accentBlue)
+                    .foregroundColor(.white)
+                    .cornerRadius(6)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(MimiTheme.warnAmber.opacity(0.22))
+            }
+
+            if reviews.isEmpty {
+                Spacer()
+                Text("暂无独立复盘记录\n点击右上角「+ 新增复盘」，或左滑已有复盘进行删除")
+                    .font(.caption)
+                    .foregroundColor(MimiTheme.textMuted)
+                    .multilineTextAlignment(.center)
+                    .padding()
+                Spacer()
+            } else {
+                List {
+                    ForEach(reviews) { rev in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text("\(rev.name) \(rev.code)")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.white)
+                                if rev.sourceTradeDeleted {
+                                    Text("来源成交记录已删除")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(MimiTheme.warnAmber.opacity(0.2))
+                                        .foregroundColor(MimiTheme.warnAmber)
+                                        .cornerRadius(4)
+                                }
+                                Spacer()
+                                Text(rev.tradeDate)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(MimiTheme.textMuted)
+                            }
+                            if !rev.buyReason.isEmpty {
+                                Text("买入理由：\(rev.buyReason)").font(.caption2).foregroundColor(.white)
+                            }
+                            if !rev.sellReason.isEmpty {
+                                Text("卖出理由：\(rev.sellReason)").font(.caption2).foregroundColor(.white)
+                            }
+                            if !rev.lessonSummary.isEmpty {
+                                Text("经验总结：\(rev.lessonSummary)").font(.caption2).foregroundColor(MimiTheme.accentBlue)
+                            }
+                            HStack(spacing: 10) {
+                                Text(rev.followedPlan ? "✓ 按计划" : "✗ 偏离计划")
+                                    .foregroundColor(rev.followedPlan ? MimiTheme.okGreen : MimiTheme.stockUp)
+                                Text(rev.violatedSL ? "✗ 违反止损" : "✓ 严守止损")
+                                    .foregroundColor(rev.violatedSL ? MimiTheme.stockUp : MimiTheme.okGreen)
+                                Text(rev.matchedStrategy ? "✓ 符合策略" : "✗ 不符策略")
+                                    .foregroundColor(rev.matchedStrategy ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                            }
+                            .font(.caption2.bold())
+                        }
+                        .padding(.vertical, 4)
+                        .listRowBackground(MimiTheme.bgCard)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingDeleteReview = rev
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            .tint(MimiTheme.stockUp)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(MimiTheme.bgMain)
+            }
+        }
+        .background(MimiTheme.bgMain)
+        .confirmationDialog(
+            "确认删除该条复盘记录？",
+            isPresented: Binding(get: { pendingDeleteReview != nil }, set: { if !$0 { pendingDeleteReview = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("确认删除复盘", role: .destructive) {
+                if let target = pendingDeleteReview {
+                    vm.softDeleteLedgerReview(target)
+                    pendingDeleteReview = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingDeleteReview = nil
+            }
+        } message: {
+            if let t = pendingDeleteReview {
+                Text("\(t.accountType.displayName) · \(t.name)(\(t.code)) \(t.tradeDate)\n删除独立复盘不会影响任何真实/模拟成交记录、持仓、成本或盈亏。")
+            }
+        }
+        .sheet(isPresented: $showAddReviewSheet) {
+            AddTradeReviewSheet(vm: vm, accountType: accountType)
+        }
+    }
+}
+
+struct AddTradeReviewSheet: View {
+    @ObservedObject var vm: AppViewModel
+    let accountType: TradeAccountType
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var code = ""
+    @State private var name = ""
+    @State private var tradeDate = Date()
+    @State private var buyReason = ""
+    @State private var sellReason = ""
+    @State private var aiOpinion = ""
+    @State private var actualTrend = ""
+    @State private var followedPlan = true
+    @State private var violatedSL = false
+    @State private var matchedStrategy = true
+    @State private var disciplineNote = ""
+    @State private var lessonSummary = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("\(accountType.displayName) · 复盘标的") {
+                    StockCodeAutoMatchField(vm: vm, code: $code, name: $name)
+                    DatePicker("交易日期", selection: $tradeDate, displayedComponents: .date)
+                }
+                Section("买卖逻辑与纪律") {
+                    TextField("为什么买入？", text: $buyReason)
+                    TextField("为什么卖出？", text: $sellReason)
+                    TextField("买入时AI判断是什么？", text: $aiOpinion)
+                    TextField("实际走势如何？", text: $actualTrend)
+                    Toggle("是否按照原计划执行", isOn: $followedPlan)
+                    Toggle("是否违反止损纪律", isOn: $violatedSL)
+                    Toggle("交易最终是否符合策略", isOn: $matchedStrategy)
+                    TextField("操作纪律备注", text: $disciplineNote)
+                    TextField("经验总结", text: $lessonSummary, axis: .vertical).lineLimit(2...4)
+                }
+                Section {
+                    Button("保存复盘记录") {
+                        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
+                        vm.addLedgerReview(
+                            accountType: accountType,
+                            code: code, name: name, tradeDate: df.string(from: tradeDate),
+                            buyReason: buyReason, sellReason: sellReason,
+                            aiOpinion: aiOpinion, actualTrend: actualTrend,
+                            followedPlan: followedPlan, violatedSL: violatedSL,
+                            matchedStrategy: matchedStrategy,
+                            disciplineNote: disciplineNote, lessonSummary: lessonSummary
+                        )
+                        dismiss()
+                    }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .foregroundColor(MimiTheme.accentBlue)
+                }
+            }
+            .navigationTitle("新增交易复盘")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
     }
 }
