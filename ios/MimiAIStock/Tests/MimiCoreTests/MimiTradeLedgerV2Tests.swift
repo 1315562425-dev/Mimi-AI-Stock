@@ -169,7 +169,7 @@ final class MimiTradeLedgerV2Tests: XCTestCase {
         try db.execute(
             """
             INSERT INTO user_trade_actions(holding_id, ts, trade_date, code, name, action_type, price, qty, fees, reason, account_type, trade_time)
-            VALUES(1, '2026-12-01 10:00:00', '2026-12-01', '600519', '贵州茅台', 'buy', 1500.0, 100, 37.5, '旧库记录', 'live', '10:00:00')
+            VALUES(1, '2026-12-01 10:00:00', '2026-12-01', '600519', '贵州茅台', 'buy', 150.0, 100, 5.0, '旧库记录', 'live', '10:00:00')
             """,
             params: []
         )
@@ -177,6 +177,7 @@ final class MimiTradeLedgerV2Tests: XCTestCase {
         let liveOutcome = svc.replayAccount(accountType: .live, asOfDate: "2026-12-14")
         XCTAssertEqual(liveOutcome.records.count, 1)
         XCTAssertEqual(liveOutcome.records[0].code, "600519")
+        XCTAssertEqual(liveOutcome.positions.count, 1)
         XCTAssertEqual(liveOutcome.positions[0].qty, 100)
     }
 }
