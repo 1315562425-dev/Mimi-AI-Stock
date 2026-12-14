@@ -32,9 +32,18 @@ public enum MarketRules {
 
     /// 股票代码统一补齐6位前导零
     public static func normalizeCode(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count >= 6 { return trimmed }
-        return String(repeating: "0", count: 6 - trimmed.count) + trimmed
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        for prefix in ["SH", "SZ", "BJ"] where s.hasPrefix(prefix) {
+            s = String(s.dropFirst(2))
+            break
+        }
+        if s.hasPrefix(".") { s = String(s.dropFirst()) }
+        if let dotIdx = s.firstIndex(of: ".") {
+            s = String(s[..<dotIdx])
+        }
+        if s.isEmpty { return "" }
+        if s.count >= 6 { return s }
+        return String(repeating: "0", count: 6 - s.count) + s
     }
 
     public static func boardOf(code rawCode: String) -> AShareBoard {
