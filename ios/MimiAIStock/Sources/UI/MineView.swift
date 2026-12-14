@@ -137,6 +137,8 @@ private struct MultiAIManagementView: View {
     @ObservedObject var vm: AppViewModel
     @State private var keyInputs: [AIModelKind: String] = [:]
     @State private var cfg: MultiAIConfig = MultiAIConfig()
+    @State private var dsModelStatus: DeepSeekModelStatus? = nil
+    @State private var isCheckingModels: Bool = false
 
     var body: some View {
         Form {
@@ -148,14 +150,51 @@ private struct MultiAIManagementView: View {
                 }
                 Toggle("启用大模型分析（关闭则仅用本地量化）", isOn: $cfg.autoAIEnabled)
                 Toggle("自动故障切换（仅尝试一次备用链）", isOn: $cfg.autoFailover)
+                Toggle("复杂个股/策略允许开启深度思考", isOn: $cfg.allowDeepThinking)
 
+                Stepper("深度思考单次上限：\(cfg.deepThinkingMaxTokens) tokens", value: $cfg.deepThinkingMaxTokens, in: 800...4800, step: 400)
                 Stepper("每日总调用上限：\(cfg.dailyCallLimit) 次", value: $cfg.dailyCallLimit, in: 1...100)
                 Stepper("每日总 Token 上限：\(cfg.dailyTokenLimit)", value: $cfg.dailyTokenLimit, in: 5000...500_000, step: 5000)
+
+                if let mgr = vm.aiManager {
+                    let tot = mgr.totalUsageToday()
+                    Text(String(format: "今日汇总：%d 次 · %d tokens · 估算费用 $%.5f", tot.calls, tot.tokens, mgr.totalCostTodayUSD()))
+                        .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.accentBlue)
+                }
 
                 Button("保存调度配置") {
                     vm.saveMultiAIConfig(cfg)
                 }
                 .foregroundColor(MimiTheme.accentBlue)
+            }
+
+            Section("DeepSeek 官方模型与状态核查") {
+                Picker("DeepSeek 模型", selection: Binding(
+                    get: { cfg.modelId(for: .deepseek) },
+                    set: { val in
+                        cfg.modelIds[AIModelKind.deepseek.rawValue] = val
+                        vm.saveMultiAIConfig(cfg)
+                    }
+                )) {
+                    Text("deepseek-flash (默认高性价比)").tag("deepseek-flash")
+                    Text("deepseek-v4-pro (旗舰推理)").tag("deepseek-v4-pro")
+                }
+
+                Button(isCheckingModels ? "正在查询官方 /models..." : "检查官方模型可用状态") {
+                    isCheckingModels = true
+                    Task {
+                        dsModelStatus = await vm.aiManager?.checkDeepSeekOfficialModels()
+                        isCheckingModels = false
+                    }
+                }
+                .disabled(isCheckingModels)
+
+                if let st = dsModelStatus ?? vm.aiManager?.cachedDeepSeekModelStatus() {
+                    Text(st.statusMessage)
+                        .font(.caption2).foregroundColor(st.isFlashAvailable ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                    Text("核查时间：\(st.checkedAt) · Pro可用：\(st.isProAvailable ? "是" : "否（将自动路由Flash）")")
+                        .font(.caption2).foregroundColor(MimiTheme.textMuted)
+                }
             }
 
             Section("备用模型顺序（故障切换优先级）") {

@@ -373,7 +373,7 @@ struct SingleStockAnalysisView: View {
             }
             Divider().background(MimiTheme.border)
             if let ai = r.aiReport {
-                Text("来源：\(ai.origin.rawValue) · 模型：\(ai.modelName) · \(ai.analyzedAt)")
+                Text(String(format: "来源：%@ · 模型：%@ · %@ · %d tok ($%.5f) · %@", ai.origin.rawValue, ai.modelName, ai.thinkingMode, ai.totalTokens, ai.estimatedCostUSD, ai.analyzedAt))
                     .font(.caption2).foregroundColor(MimiTheme.accentBlue)
                 Text("核心逻辑：\(ai.coreLogic)").font(.caption).foregroundColor(.white)
                 Text("技术形态：\(ai.patternExplanation)").font(.caption2).foregroundColor(MimiTheme.textMuted)

@@ -10,6 +10,7 @@ private final class MockMultiKeychain: KeychainStoring {
 
 private final class MockMultiTransport: DeepSeekHTTPTransport {
     var handler: ((URL, [String: String], Data) throws -> (Data, Int))?
+    var getHandler: ((URL, [String: String]) throws -> (Data, Int))?
     var callHosts: [String] = []
 
     func postJSON(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (Data, Int) {
@@ -18,6 +19,14 @@ private final class MockMultiTransport: DeepSeekHTTPTransport {
             throw DeepSeekError.networkError("mock unconfigured")
         }
         return try handler(url, headers, body)
+    }
+
+    func getJSON(url: URL, headers: [String: String], timeout: TimeInterval) async throws -> (Data, Int) {
+        callHosts.append(url.host ?? "")
+        guard let getHandler else {
+            throw DeepSeekError.networkError("mock get unconfigured")
+        }
+        return try getHandler(url, headers)
     }
 }
 
@@ -167,5 +176,67 @@ final class MimiMultiAIProviderTests: XCTestCase {
         XCTAssertEqual(report.origin, .localRule)
         XCTAssertTrue(report.errorMessage.contains("本地量化引擎"))
         XCTAssertEqual(tr.callHosts.count, 0)
+    }
+
+    func testDeepSeekOfficialModelCheckThinkingRoutingAndBudgetCap() async throws {
+        let db = try MimiDatabase(path: ":memory:")
+        let kc = MockMultiKeychain()
+        let tr = MockMultiTransport()
+        let mgr = AIProviderManager(db: db, keychain: kc, transport: tr)
+        _ = mgr.saveAPIKey("sk-ds-test-1234", for: .deepseek)
+
+        // 1. Check /models returns only deepseek-flash (Pro offline)
+        tr.getHandler = { _, _ in
+            let json = #"{"data":[{"id":"deepseek-flash"}]}"#
+            return (Data(json.utf8), 200)
+        }
+        let modelSt = await mgr.checkDeepSeekOfficialModels()
+        XCTAssertTrue(modelSt.isFlashAvailable)
+        XCTAssertFalse(modelSt.isProAvailable)
+
+        // 2. User selects deepseek-v4-pro, but Top5 forces Flash standard AND Complex routes honestly to Flash
+        var cfg = mgr.loadConfig()
+        cfg.primary = .deepseek
+        cfg.modelIds[AIModelKind.deepseek.rawValue] = "deepseek-v4-pro"
+        cfg.allowDeepThinking = true
+        cfg.deepThinkingMaxTokens = 2000
+        cfg.standardMaxTokens = 900
+        mgr.saveConfig(cfg)
+
+        var lastPayload: [String: Any] = [:]
+        tr.handler = { _, _, body in
+            lastPayload = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let json = #"{"model":"deepseek-flash","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":100,"completion_tokens":80,"completion_tokens_details":{"reasoning_tokens":30},"total_tokens":180}}"#
+            return (Data(json.utf8), 200)
+        }
+
+        // Top5 standard -> Flash, no reasoning_effort, max_tokens == 900
+        let rTop5 = try await mgr.generateJSON(
+            systemPrompt: "sys", userPrompt: "usr",
+            complexity: .standardTop5, allowDeepThinking: false
+        )
+        XCTAssertEqual(rTop5.usedModelId, "deepseek-flash")
+        XCTAssertEqual(rTop5.thinkingMode, .standard)
+        XCTAssertTrue(rTop5.wasRoutedToFlash)
+        XCTAssertEqual(lastPayload["max_tokens"] as? Int, 900)
+        XCTAssertNil(lastPayload["reasoning_effort"])
+
+        // Complex single stock -> deepThinking enabled, reasoning_effort == "medium", max_tokens == 2000, routed honestly to Flash
+        let rComplex = try await mgr.generateJSON(
+            systemPrompt: "sys", userPrompt: "usr",
+            complexity: .complexSingleStock, allowDeepThinking: true
+        )
+        XCTAssertEqual(rComplex.usedModelId, "deepseek-flash")
+        XCTAssertEqual(rComplex.thinkingMode, .deepThinking)
+        XCTAssertEqual(rComplex.reasoningTokens, 30)
+        XCTAssertGreaterThan(rComplex.estimatedCostUSD, 0.0)
+        XCTAssertEqual(lastPayload["max_tokens"] as? Int, 2000)
+        XCTAssertEqual(lastPayload["reasoning_effort"] as? String, "medium")
+
+        // Deprecated deepseek-chat is never sent
+        cfg.modelIds[AIModelKind.deepseek.rawValue] = "deepseek-chat"
+        mgr.saveConfig(cfg)
+        let rDep = try await mgr.generateJSON(systemPrompt: "sys", userPrompt: "usr")
+        XCTAssertEqual(rDep.requestedModelId, "deepseek-flash")
     }
 }

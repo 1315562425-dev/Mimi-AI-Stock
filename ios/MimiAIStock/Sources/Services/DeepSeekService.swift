@@ -168,10 +168,29 @@ public enum DeepSeekError: LocalizedError, Equatable {
 
 public protocol DeepSeekHTTPTransport {
     func postJSON(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (Data, Int)
+    func getJSON(url: URL, headers: [String: String], timeout: TimeInterval) async throws -> (Data, Int)
+}
+
+public extension DeepSeekHTTPTransport {
+    func getJSON(url: URL, headers: [String: String], timeout: TimeInterval) async throws -> (Data, Int) {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+    }
 }
 
 public final class URLSessionDeepSeekTransport: DeepSeekHTTPTransport {
     public init() {}
+
+    public func getJSON(url: URL, headers: [String: String], timeout: TimeInterval) async throws -> (Data, Int) {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        return (data, (resp as? HTTPURLResponse)?.statusCode ?? 0)
+    }
 
     public func postJSON(url: URL, headers: [String: String], body: Data, timeout: TimeInterval) async throws -> (Data, Int) {
         var req = URLRequest(url: url, timeoutInterval: timeout)
@@ -466,9 +485,26 @@ public final class DeepSeekService {
         public let finalOpinion: String
         public let newsNotice: String
         public let modelName: String
+        public let thinkingMode: String
+        public let totalTokens: Int
+        public let estimatedCostUSD: Double
         public let analyzedAt: String
         public let origin: AnalysisOrigin
         public let errorMessage: String
+
+        public init(
+            coreLogic: String, patternExplanation: String, sectorMarketEnv: String,
+            catalysts: String, mainRisks: String, shortTermSuitability: String,
+            finalOpinion: String, newsNotice: String, modelName: String,
+            thinkingMode: String = "标准模式", totalTokens: Int = 0, estimatedCostUSD: Double = 0.0,
+            analyzedAt: String, origin: AnalysisOrigin, errorMessage: String
+        ) {
+            self.coreLogic = coreLogic; self.patternExplanation = patternExplanation; self.sectorMarketEnv = sectorMarketEnv
+            self.catalysts = catalysts; self.mainRisks = mainRisks; self.shortTermSuitability = shortTermSuitability
+            self.finalOpinion = finalOpinion; self.newsNotice = newsNotice; self.modelName = modelName
+            self.thinkingMode = thinkingMode; self.totalTokens = totalTokens; self.estimatedCostUSD = estimatedCostUSD
+            self.analyzedAt = analyzedAt; self.origin = origin; self.errorMessage = errorMessage
+        }
     }
 
     public func analyzeSingleStock(
@@ -504,6 +540,9 @@ public final class DeepSeekService {
                 finalOpinion: cached.finalOpinion,
                 newsNotice: cached.newsNotice,
                 modelName: cached.modelName,
+                thinkingMode: cached.thinkingMode,
+                totalTokens: cached.totalTokens,
+                estimatedCostUSD: cached.estimatedCostUSD,
                 analyzedAt: cached.analyzedAt,
                 origin: .deepseekCached,
                 errorMessage: ""
@@ -559,7 +598,8 @@ public final class DeepSeekService {
         do {
             let res = try await providerManager.generateJSON(
                 systemPrompt: sysPrompt, userPrompt: userPrompt,
-                cacheKey: "single_\(code)_\(tradeDate)", forceRefresh: forceRefresh
+                cacheKey: "single_\(code)_\(tradeDate)", forceRefresh: forceRefresh,
+                complexity: .complexSingleStock, allowDeepThinking: true
             )
             var cleaned = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}") {
@@ -588,6 +628,9 @@ public final class DeepSeekService {
                 finalOpinion: fOp,
                 newsNotice: "未获取到可靠新闻/公告信息，以上分析仅基于实时行情与量化模型。",
                 modelName: modelLabel,
+                thinkingMode: res.thinkingMode.rawValue,
+                totalTokens: res.totalTokens,
+                estimatedCostUSD: res.estimatedCostUSD,
                 analyzedAt: res.analyzedAt,
                 origin: res.fromCache ? .deepseekCached : .deepseekLive,
                 errorMessage: res.failoverNotice

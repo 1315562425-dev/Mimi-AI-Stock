@@ -239,7 +239,8 @@ public final class Top5WatchAnalysisService {
         do {
             let res = try await aiManager.generateJSON(
                 systemPrompt: sysPrompt, userPrompt: userPrompt,
-                cacheKey: "top5_\(c.code)_\(tradeDate)", forceRefresh: forceRefresh
+                cacheKey: "top5_\(c.code)_\(tradeDate)", forceRefresh: forceRefresh,
+                complexity: .standardTop5, allowDeepThinking: false
             )
             let trimmed: String = res.content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
             var cleaned = trimmed
@@ -271,7 +272,8 @@ public final class Top5WatchAnalysisService {
                 stopLoss: p.stopLoss, takeProfit1: p.takeProfit, takeProfit2: tp2,
                 rewardRisk: p.rewardRisk, suggestedQty: qty,
                 invalidCondition: p.invalidCondition, holdCycle: "1~5个交易日",
-                usedProvider: res.usedProvider.displayName, modelName: res.usedModelId,
+                usedProvider: res.usedProvider.displayName,
+                modelName: "\(res.usedModelId) · \(res.thinkingMode.rawValue) · \(res.totalTokens)tok",
                 analyzedAt: res.analyzedAt, fromCache: res.fromCache,
                 didFailover: res.didFailover, failoverNotice: res.failoverNotice,
                 budgetPausedNotice: ""

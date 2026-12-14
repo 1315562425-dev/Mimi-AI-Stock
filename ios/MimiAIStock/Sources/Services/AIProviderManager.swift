@@ -82,11 +82,50 @@ public enum AIProviderError: Error, LocalizedError, Equatable {
     }
 }
 
+public enum AIThinkingMode: String, Codable, Equatable {
+    case standard = "标准模式"
+    case deepThinking = "深度思考"
+}
+
+public enum AITaskComplexity: String, Codable, Equatable {
+    case standardTop5 = "Top5自动分析"
+    case complexSingleStock = "复杂个股深度分析"
+    case complexStrategyResearch = "复杂策略研究"
+    case holdingDiagnosis = "持仓智能诊断"
+    case dailyReview = "每日收盘复盘"
+}
+
+public struct DeepSeekModelStatus: Codable, Equatable {
+    public let availableModels: [String]
+    public let isFlashAvailable: Bool
+    public let isProAvailable: Bool
+    public let checkedAt: String
+    public let statusMessage: String
+}
+
 public struct AIProviderRawResponse: Equatable {
     public let content: String
+    public let actualModelId: String
     public let promptTokens: Int
     public let completionTokens: Int
+    public let reasoningTokens: Int
     public let totalTokens: Int
+
+    public init(
+        content: String,
+        actualModelId: String = "",
+        promptTokens: Int,
+        completionTokens: Int,
+        reasoningTokens: Int = 0,
+        totalTokens: Int
+    ) {
+        self.content = content
+        self.actualModelId = actualModelId
+        self.promptTokens = promptTokens
+        self.completionTokens = completionTokens
+        self.reasoningTokens = reasoningTokens
+        self.totalTokens = totalTokens
+    }
 }
 
 public struct AIProviderTestResult: Equatable {
@@ -100,7 +139,14 @@ public protocol AIProvider {
     var kind: AIModelKind { get }
     var modelId: String { get }
     func completeJSON(apiKey: String, systemPrompt: String, userPrompt: String, timeout: TimeInterval) async throws -> AIProviderRawResponse
+    func completeJSON(apiKey: String, systemPrompt: String, userPrompt: String, thinkingMode: AIThinkingMode, maxTokens: Int, timeout: TimeInterval) async throws -> AIProviderRawResponse
     func testConnection(apiKey: String) async -> AIProviderTestResult
+}
+
+public extension AIProvider {
+    func completeJSON(apiKey: String, systemPrompt: String, userPrompt: String, thinkingMode: AIThinkingMode, maxTokens: Int, timeout: TimeInterval) async throws -> AIProviderRawResponse {
+        try await completeJSON(apiKey: apiKey, systemPrompt: systemPrompt, userPrompt: userPrompt, timeout: timeout)
+    }
 }
 
 // MARK: - OpenAIProvider
@@ -262,16 +308,24 @@ public final class DeepSeekProvider: AIProvider {
     }
 
     public func completeJSON(apiKey: String, systemPrompt: String, userPrompt: String, timeout: TimeInterval = 25) async throws -> AIProviderRawResponse {
+        try await completeJSON(apiKey: apiKey, systemPrompt: systemPrompt, userPrompt: userPrompt, thinkingMode: .standard, maxTokens: 1200, timeout: timeout)
+    }
+
+    public func completeJSON(apiKey: String, systemPrompt: String, userPrompt: String, thinkingMode: AIThinkingMode, maxTokens: Int, timeout: TimeInterval = 30) async throws -> AIProviderRawResponse {
         guard let url = URL(string: DeepSeekService.officialEndpoint) else { throw AIProviderError.invalidResponse(.deepseek, "URL无效") }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "model": modelId,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userPrompt]
             ],
             "temperature": 0.2,
+            "max_tokens": maxTokens,
             "response_format": ["type": "json_object"]
         ]
+        if thinkingMode == .deepThinking {
+            payload["reasoning_effort"] = "medium"
+        }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let headers = ["Authorization": "Bearer \(apiKey)", "Content-Type": "application/json"]
         let (data, code): (Data, Int)
@@ -332,11 +386,14 @@ private func parseOpenAICompatible(kind: AIModelKind, data: Data, statusCode: In
           let content = msg["content"] as? String else {
         throw AIProviderError.invalidResponse(kind, "缺少 choices.message.content")
     }
+    let actualModel = (obj["model"] as? String) ?? kind.defaultModelId
     let usage = obj["usage"] as? [String: Any]
     let pt = (usage?["prompt_tokens"] as? Int) ?? 0
     let ct = (usage?["completion_tokens"] as? Int) ?? 0
     let tt = (usage?["total_tokens"] as? Int) ?? (pt + ct)
-    return AIProviderRawResponse(content: content, promptTokens: pt, completionTokens: ct, totalTokens: tt)
+    let details = usage?["completion_tokens_details"] as? [String: Any]
+    let rt = (details?["reasoning_tokens"] as? Int) ?? 0
+    return AIProviderRawResponse(content: content, actualModelId: actualModel, promptTokens: pt, completionTokens: ct, reasoningTokens: rt, totalTokens: tt)
 }
 
 // MARK: - 多模型配置、状态与统一调度中心
@@ -358,6 +415,9 @@ public struct MultiAIConfig: Codable, Equatable {
     ]
     public var dailyCallLimit: Int = 15
     public var dailyTokenLimit: Int = 50_000
+    public var allowDeepThinking: Bool = true
+    public var deepThinkingMaxTokens: Int = 2400
+    public var standardMaxTokens: Int = 1000
 
     public init() {}
 
@@ -384,13 +444,18 @@ public struct AIProviderStatus: Codable, Equatable {
 public struct AIUnifiedCallResult: Equatable {
     public let content: String
     public let usedProvider: AIModelKind
+    public let requestedModelId: String
     public let usedModelId: String
+    public let wasRoutedToFlash: Bool
+    public let thinkingMode: AIThinkingMode
     public let fromCache: Bool
     public let didFailover: Bool
     public let failoverNotice: String
     public let promptTokens: Int
     public let completionTokens: Int
+    public let reasoningTokens: Int
     public let totalTokens: Int
+    public let estimatedCostUSD: Double
     public let analyzedAt: String
 }
 
@@ -399,6 +464,7 @@ public final class AIProviderManager {
     private static let statusKVPrefix = "multi_ai_status_"
     private static let usageKVPrefix = "multi_ai_usage_"
     private static let cacheKVPrefix = "multi_ai_cache_"
+    private static let dsModelsKVKey = "deepseek_official_models_status_v1"
 
     private let db: MimiDatabase
     private let keychain: KeychainStoring
@@ -511,14 +577,17 @@ public final class AIProviderManager {
         }
     }
 
-    private func loadProviderUsage(kind: AIModelKind, date: String) -> (calls: Int, tokens: Int) {
+    private func loadProviderUsage(kind: AIModelKind, date: String) -> (calls: Int, tokens: Int, costUSD: Double) {
         let key = "\(Self.usageKVPrefix)\(date)_\(kind.rawValue)"
         if let json = try? db.getKV(key),
            let data = json.data(using: .utf8),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Int] {
-            return (dict["calls"] ?? 0, dict["tokens"] ?? 0)
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let c = (dict["calls"] as? Int) ?? 0
+            let t = (dict["tokens"] as? Int) ?? 0
+            let usd = (dict["costUSD"] as? Double) ?? 0.0
+            return (c, t, usd)
         }
-        return (0, 0)
+        return (0, 0, 0.0)
     }
 
     public func totalUsageToday() -> (calls: Int, tokens: Int) {
@@ -532,19 +601,93 @@ public final class AIProviderManager {
         return (c, t)
     }
 
-    private func recordUsage(kind: AIModelKind, tokens: Int) {
+    public func totalCostTodayUSD() -> Double {
+        let today = todayDateString()
+        return AIModelKind.allCases.reduce(0.0) { $0 + loadProviderUsage(kind: $1, date: today).costUSD }
+    }
+
+    private func recordUsage(kind: AIModelKind, tokens: Int, costUSD: Double) {
         budgetLock.lock()
         defer { budgetLock.unlock() }
         let today = todayDateString()
         let cur = loadProviderUsage(kind: kind, date: today)
-        let dict = ["calls": cur.calls + 1, "tokens": cur.tokens + tokens]
+        let dict: [String: Any] = ["calls": cur.calls + 1, "tokens": cur.tokens + tokens, "costUSD": cur.costUSD + costUSD]
         if let data = try? JSONSerialization.data(withJSONObject: dict), let str = String(data: data, encoding: .utf8) {
             try? db.setKV("\(Self.usageKVPrefix)\(today)_\(kind.rawValue)", value: str)
         }
     }
 
-    private func makeProvider(for kind: AIModelKind, cfg: MultiAIConfig) -> AIProvider {
-        let modelId = cfg.modelId(for: kind)
+    public func cachedDeepSeekModelStatus() -> DeepSeekModelStatus? {
+        guard let json = try? db.getKV(Self.dsModelsKVKey),
+              let data = json.data(using: .utf8),
+              let st = try? JSONDecoder().decode(DeepSeekModelStatus.self, from: data) else {
+            return nil
+        }
+        return st
+    }
+
+    /// 调用前检查 DeepSeek 官方 /models 接口，确认 Flash / Pro 实际可用状态
+    public func checkDeepSeekOfficialModels() async -> DeepSeekModelStatus {
+        let now = MimiDatabase.nowString()
+        guard let key = loadAPIKey(for: .deepseek),
+              let url = URL(string: "https://api.deepseek.com/models") else {
+            let st = DeepSeekModelStatus(
+                availableModels: [], isFlashAvailable: false, isProAvailable: false,
+                checkedAt: now, statusMessage: "未配置 DeepSeek API Key，无法查询官方模型状态"
+            )
+            return st
+        }
+        do {
+            let (data, code) = try await transport.getJSON(url: url, headers: ["Authorization": "Bearer \(key)"], timeout: 12)
+            guard (200...299).contains(code),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = obj["data"] as? [[String: Any]] else {
+                let st = DeepSeekModelStatus(
+                    availableModels: [], isFlashAvailable: false, isProAvailable: false,
+                    checkedAt: now, statusMessage: "查询官方 /models 失败（HTTP \(code)）"
+                )
+                return st
+            }
+            let ids = items.compactMap { $0["id"] as? String }
+            let hasFlash = ids.contains(where: { $0.contains("flash") })
+            let hasPro = ids.contains(where: { $0.contains("pro") })
+            let msg = "官方在线模型：\(ids.joined(separator: ", "))"
+            let st = DeepSeekModelStatus(
+                availableModels: ids, isFlashAvailable: hasFlash, isProAvailable: hasPro,
+                checkedAt: now, statusMessage: msg
+            )
+            if let encoded = try? JSONEncoder().encode(st), let str = String(data: encoded, encoding: .utf8) {
+                try? db.setKV(Self.dsModelsKVKey, value: str)
+            }
+            return st
+        } catch {
+            return DeepSeekModelStatus(
+                availableModels: [], isFlashAvailable: false, isProAvailable: false,
+                checkedAt: now, statusMessage: "查询官方模型状态失败：\(sanitize(error.localizedDescription))"
+            )
+        }
+    }
+
+    private func resolveModelId(for kind: AIModelKind, cfg: MultiAIConfig, complexity: AITaskComplexity) -> (requested: String, effective: String, routedToFlash: Bool) {
+        var req = cfg.modelId(for: kind)
+        if kind == .deepseek {
+            // 严禁使用已于 2026-07-24 退役的 deepseek-chat / deepseek-reasoner
+            if req == "deepseek-chat" || req == "deepseek-reasoner" || req.isEmpty {
+                req = DeepSeekModelOption.flash.rawValue
+            }
+            // Top5 自动分析统一使用高性价比 Flash
+            if complexity == .standardTop5 {
+                return (DeepSeekModelOption.flash.rawValue, DeepSeekModelOption.flash.rawValue, req.contains("pro"))
+            }
+            // 若用户选了 Pro，检查官方 /models 缓存状态，已下线则如实路由到 Flash
+            if req.contains("pro"), let st = cachedDeepSeekModelStatus(), !st.isProAvailable {
+                return (req, DeepSeekModelOption.flash.rawValue, true)
+            }
+        }
+        return (req, req, false)
+    }
+
+    private func makeProvider(for kind: AIModelKind, modelId: String) -> AIProvider {
         switch kind {
         case .openai: return OpenAIProvider(modelId: modelId, transport: transport)
         case .gemini: return GeminiProvider(modelId: modelId, transport: transport)
@@ -558,7 +701,7 @@ public final class AIProviderManager {
             return AIProviderTestResult(kind: kind, ok: false, message: "\(kind.displayName) 未配置 API Key", latencyMs: 0)
         }
         let cfg = loadConfig()
-        let provider = makeProvider(for: kind, cfg: cfg)
+        let provider = makeProvider(for: kind, modelId: cfg.modelId(for: kind))
         let res = await provider.testConnection(apiKey: apiKey)
         saveStatus(kind: kind, result: res.ok ? "连接正常 (\(res.latencyMs)ms)" : "连接失败", error: res.ok ? "" : res.message)
         return res
@@ -569,12 +712,19 @@ public final class AIProviderManager {
         systemPrompt: String,
         userPrompt: String,
         cacheKey: String? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        complexity: AITaskComplexity = .standardTop5,
+        allowDeepThinking: Bool = false
     ) async throws -> AIUnifiedCallResult {
         let cfg = loadConfig()
         guard cfg.autoAIEnabled else {
             throw AIProviderError.autoAIDisabled
         }
+
+        let useDeepThinking = allowDeepThinking && cfg.allowDeepThinking &&
+            (complexity == .complexSingleStock || complexity == .complexStrategyResearch)
+        let thinkingMode: AIThinkingMode = useDeepThinking ? .deepThinking : .standard
+        let maxTokens = useDeepThinking ? cfg.deepThinkingMaxTokens : cfg.standardMaxTokens
 
         if !forceRefresh, let cKey = cacheKey,
            let cachedJson = try? db.getKV("\(Self.cacheKVPrefix)\(cKey)"),
@@ -585,10 +735,16 @@ public final class AIProviderManager {
            let pKind = AIModelKind(rawValue: pRaw),
            let mId = dict["modelId"] as? String,
            let at = dict["analyzedAt"] as? String {
+            let tmRaw = (dict["thinkingMode"] as? String) ?? AIThinkingMode.standard.rawValue
             return AIUnifiedCallResult(
-                content: content, usedProvider: pKind, usedModelId: mId,
+                content: content, usedProvider: pKind,
+                requestedModelId: (dict["requestedModelId"] as? String) ?? mId,
+                usedModelId: mId,
+                wasRoutedToFlash: (dict["wasRoutedToFlash"] as? Bool) ?? false,
+                thinkingMode: AIThinkingMode(rawValue: tmRaw) ?? .standard,
                 fromCache: true, didFailover: false, failoverNotice: "",
-                promptTokens: 0, completionTokens: 0, totalTokens: 0, analyzedAt: at
+                promptTokens: 0, completionTokens: 0, reasoningTokens: 0, totalTokens: 0,
+                estimatedCostUSD: 0.0, analyzedAt: at
             )
         }
 
@@ -606,7 +762,6 @@ public final class AIProviderManager {
             budgetLock.withLock { inFlightCalls = max(0, inFlightCalls - 1) }
         }
 
-        // 构建最多一轮的单次链路：[主力] + (若开启故障切换，按顺序的已启用且已配置备用模型)
         var chain: [AIModelKind] = [cfg.primary]
         if cfg.autoFailover {
             for fb in cfg.fallbackOrder where fb != cfg.primary && cfg.isEnabled(fb) && hasAPIKey(for: fb) {
@@ -634,19 +789,36 @@ public final class AIProviderManager {
                 continue
             }
 
-            let provider = makeProvider(for: kind, cfg: cfg)
+            let resolved = resolveModelId(for: kind, cfg: cfg, complexity: complexity)
+            let provider = makeProvider(for: kind, modelId: resolved.effective)
             do {
-                let raw = try await provider.completeJSON(apiKey: key, systemPrompt: systemPrompt, userPrompt: userPrompt, timeout: 25)
-                recordUsage(kind: kind, tokens: raw.totalTokens)
-                saveStatus(kind: kind, result: "成功 (\(raw.totalTokens) tokens)", error: "")
+                let raw = try await provider.completeJSON(
+                    apiKey: key, systemPrompt: systemPrompt, userPrompt: userPrompt,
+                    thinkingMode: thinkingMode, maxTokens: maxTokens, timeout: useDeepThinking ? 40 : 25
+                )
+                let actualModel = raw.actualModelId.isEmpty ? resolved.effective : raw.actualModelId
+                let serverRoutedToFlash = (resolved.requested.contains("pro") && actualModel.contains("flash")) || resolved.routedToFlash
+                let costUSD = (kind == .deepseek)
+                    ? DeepSeekService.estimateCostUSD(model: actualModel, promptTokens: raw.promptTokens, completionTokens: raw.completionTokens, cacheHitTokens: 0)
+                    : 0.0
+
+                recordUsage(kind: kind, tokens: raw.totalTokens, costUSD: costUSD)
+                let routeTag = serverRoutedToFlash ? " [已路由至Flash]" : ""
+                saveStatus(kind: kind, result: "成功 · \(actualModel) · \(thinkingMode.rawValue)\(routeTag) (\(raw.totalTokens) tok)", error: "")
                 let now = MimiDatabase.nowString()
                 let didFailover = !isPrimary
-                let notice = didFailover ? "\(cfg.primary.displayName) 不可用（\(primaryFailureReason)），已切换至 \(kind.displayName)" : ""
+                var notice = didFailover ? "\(cfg.primary.displayName) 不可用（\(primaryFailureReason)），已切换至 \(kind.displayName)" : ""
+                if serverRoutedToFlash {
+                    let routeMsg = "请求 \(resolved.requested) 实际由 \(actualModel) 执行"
+                    notice = notice.isEmpty ? routeMsg : "\(notice)；\(routeMsg)"
+                }
 
                 if let cKey = cacheKey {
                     let cacheObj: [String: Any] = [
                         "content": raw.content, "provider": kind.rawValue,
-                        "modelId": provider.modelId, "analyzedAt": now
+                        "requestedModelId": resolved.requested,
+                        "modelId": actualModel, "wasRoutedToFlash": serverRoutedToFlash,
+                        "thinkingMode": thinkingMode.rawValue, "analyzedAt": now
                     ]
                     if let cData = try? JSONSerialization.data(withJSONObject: cacheObj),
                        let cStr = String(data: cData, encoding: .utf8) {
@@ -655,10 +827,15 @@ public final class AIProviderManager {
                 }
 
                 return AIUnifiedCallResult(
-                    content: raw.content, usedProvider: kind, usedModelId: provider.modelId,
+                    content: raw.content, usedProvider: kind,
+                    requestedModelId: resolved.requested,
+                    usedModelId: actualModel,
+                    wasRoutedToFlash: serverRoutedToFlash,
+                    thinkingMode: thinkingMode,
                     fromCache: false, didFailover: didFailover, failoverNotice: notice,
                     promptTokens: raw.promptTokens, completionTokens: raw.completionTokens,
-                    totalTokens: raw.totalTokens, analyzedAt: now
+                    reasoningTokens: raw.reasoningTokens, totalTokens: raw.totalTokens,
+                    estimatedCostUSD: costUSD, analyzedAt: now
                 )
             } catch let pErr as AIProviderError {
                 saveStatus(kind: kind, result: "失败", error: pErr.localizedDescription)
