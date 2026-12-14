@@ -49,7 +49,7 @@ final class MimiPaperSyncTests: XCTestCase {
             XCTAssertEqual(item.code, pos.code, file: file, line: line)
             XCTAssertEqual(item.qty, pos.qty, file: file, line: line)
             XCTAssertEqual(item.costPrice, pos.costPrice, accuracy: 0.01, file: file, line: line)
-            XCTAssertEqual(item.marketValue, pos.marketValue, accuracy: 0.02, file: file, line: line)
+            XCTAssertEqual(item.currentPrice * Double(item.qty), pos.marketValue, accuracy: 0.02, file: file, line: line)
             XCTAssertEqual(item.floatingPnl, pos.floatingPnl, accuracy: 0.02, file: file, line: line)
         }
         XCTAssertEqual(overview.availableCash, dash.availableCash, accuracy: 0.02, file: file, line: line)
