@@ -390,7 +390,7 @@ final class AppViewModel: ObservableObject {
         unifiedTradeDate = outcome.tradeDate
 
         // 首页与 AI 选股统一从同一份 UnifiedStockEntity 读取正式精选与候补观察
-        let wlByCode = Dictionary(uniqueKeysWithValues: outcome.watchlist.map { ($0.code, $0) })
+        let wlByCode = Dictionary(outcome.watchlist.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
         let formalEntities = outcome.unifiedEntities.filter { $0.isFormalPick }
         formalPicks = formalEntities.map { wlByCode[$0.code] ?? makeWatchlistItem(from: $0, note: "正式精选 · 手动点击可启动AI研究") }
         let backupEntities = outcome.unifiedEntities.filter { $0.poolStates.contains(.backupWatch) }
@@ -819,9 +819,9 @@ final class AppViewModel: ObservableObject {
         }
 
         lastDualRefreshDate = Date()
-        let existingPool = Dictionary(uniqueKeysWithValues: LowLurkEngine.loadPool(db: db, includeArchived: true).map { ($0.code, $0) })
-        let secRankMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.rank) })
-        let secPctMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.pctChg) })
+        let existingPool = Dictionary(LowLurkEngine.loadPool(db: db, includeArchived: true).map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
+        let secRankMap = Dictionary(hotSectors.map { ($0.name, $0.rank) }, uniquingKeysWith: { first, _ in first })
+        let secPctMap = Dictionary(hotSectors.map { ($0.name, $0.pctChg) }, uniquingKeysWith: { first, _ in first })
         var industryMap: [String: String] = [:]
         if let rows = try? db.query("SELECT code, industry FROM stock_industry") {
             for r in rows {
@@ -840,7 +840,7 @@ final class AppViewModel: ObservableObject {
         }.prefix(25)
         for q in preCands { targetCodes.insert(MarketRules.normalizeCode(q.code)) }
 
-        let quoteMap = Dictionary(uniqueKeysWithValues: spotRes.items.map { (MarketRules.normalizeCode($0.code), $0) })
+        let quoteMap = Dictionary(spotRes.items.map { (MarketRules.normalizeCode($0.code), $0) }, uniquingKeysWith: { _, latest in latest })
         let acctEq = paperLedgerOutcome?.dashboard.totalAssets ?? 100_000.0
         let acctCash = paperLedgerOutcome?.dashboard.availableCash ?? 100_000.0
 
@@ -878,7 +878,7 @@ final class AppViewModel: ObservableObject {
 
         LowLurkEngine.upsertPoolAndHistory(db: db, items: updatedItems, tradeDate: td)
         let activeItems = LowLurkEngine.loadPool(db: db, includeArchived: false)
-        let activeByCode = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.code, $0) })
+        let activeByCode = Dictionary(activeItems.map { ($0.code, $0) }, uniquingKeysWith: { first, _ in first })
 
         // 2. 同花顺主力异动全市场扫描（严格 7 项条件；未接入 THS 专有字段时如实标明）
         let thsRes = THSMomentumStrategyEngine.scan(
@@ -1430,8 +1430,8 @@ final class AppViewModel: ObservableObject {
                 quoteMap[MarketRules.normalizeCode(q.code)] = q
             }
         }
-        let sectorRankMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.rank) })
-        let sectorPctMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.pctChg) })
+        let sectorRankMap = Dictionary(hotSectors.map { ($0.name, $0.rank) }, uniquingKeysWith: { first, _ in first })
+        let sectorPctMap = Dictionary(hotSectors.map { ($0.name, $0.pctChg) }, uniquingKeysWith: { first, _ in first })
         let isExpired = qRes.map { !$0.ok || $0.statusLabel.contains("过期") } ?? true
         let dataSource = qRes?.source ?? "本地缓存"
         let fetchedAt = qRes?.fetchedAt ?? nowStr
