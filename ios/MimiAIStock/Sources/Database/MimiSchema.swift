@@ -14,7 +14,8 @@ public enum MimiSchema {
         "funnel_pool", "strategy_signals", "potential_pool",
         "safe_buy_research", "joint_research_reports", "ai_provider_metrics",
         "trade_ledger_v2", "trade_reviews_v2", "opening_positions_v2",
-        "unified_stock_pool", "ai_research_records", "strategy_weight_history", "sector_heat_snapshots"
+        "unified_stock_pool", "ai_research_records", "strategy_weight_history", "sector_heat_snapshots",
+        "low_lurk_pool", "low_lurk_history", "ths_momentum_snapshots", "dual_strategy_hits"
     ]
 
     public static let expectedIndexes: [String] = [
@@ -744,6 +745,97 @@ public enum MimiSchema {
         data_source TEXT DEFAULT '',
         updated_at TEXT NOT NULL,
         UNIQUE(trade_date, kind, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS low_lurk_pool (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        first_found_date TEXT NOT NULL,
+        first_found_price REAL NOT NULL,
+        latest_price REAL DEFAULT 0,
+        latest_pct_chg REAL DEFAULT 0,
+        lurk_score REAL DEFAULT 0,
+        score_dims_json TEXT DEFAULT '{}',
+        stage TEXT NOT NULL DEFAULT '新发现',
+        rel_pos_60 REAL,
+        rel_pos_120 REAL,
+        rel_pos_250 REAL,
+        support_price REAL DEFAULT 0,
+        resistance_price REAL DEFAULT 0,
+        entry_lurk_zone TEXT DEFAULT '',
+        entry_breakout_zone TEXT DEFAULT '',
+        stop_loss REAL DEFAULT 0,
+        tp1 REAL DEFAULT 0,
+        tp2 REAL DEFAULT 0,
+        reward_risk REAL DEFAULT 0,
+        suggested_qty INTEGER DEFAULT 0,
+        invalid_condition TEXT DEFAULT '',
+        reasons_json TEXT DEFAULT '[]',
+        vol_ma_note TEXT DEFAULT '',
+        sector_fund_note TEXT DEFAULT '',
+        risk_hint TEXT DEFAULT '',
+        next_signal TEXT DEFAULT '',
+        tracking_days INTEGER DEFAULT 1,
+        max_drawdown_pct REAL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        archive_reason TEXT DEFAULT '',
+        data_source TEXT DEFAULT '',
+        data_updated_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS low_lurk_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        price REAL DEFAULT 0,
+        pct_chg REAL DEFAULT 0,
+        lurk_score REAL DEFAULT 0,
+        stage TEXT DEFAULT '',
+        drawdown_from_first_pct REAL DEFAULT 0,
+        note TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(code, trade_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS ths_momentum_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        trade_date TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price REAL DEFAULT 0,
+        pct_chg REAL DEFAULT 0,
+        float_mv_yi REAL,
+        main_inflow_pct REAL,
+        dde_net_vol_pct REAL,
+        amount REAL DEFAULT 0,
+        turnover REAL,
+        vol_ratio REAL,
+        sector TEXT DEFAULT '',
+        ths_data_available INTEGER DEFAULT 0,
+        unavailable_reason TEXT DEFAULT '',
+        passed_secondary INTEGER DEFAULT 0,
+        secondary_note TEXT DEFAULT '',
+        is_dual_hit INTEGER DEFAULT 0,
+        data_source TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(trade_date, code)
+    );
+
+    CREATE TABLE IF NOT EXISTS dual_strategy_hits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        hit_date TEXT NOT NULL,
+        lurk_first_date TEXT DEFAULT '',
+        lurk_score REAL DEFAULT 0,
+        ths_date TEXT DEFAULT '',
+        ths_pct_chg REAL DEFAULT 0,
+        note TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(code, hit_date)
     );
     """
 }

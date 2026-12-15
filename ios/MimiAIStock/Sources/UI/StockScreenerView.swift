@@ -116,6 +116,9 @@ struct StockScreenerView: View {
                     // 0. 盘中机会（前台定时扫描，严格 80 分门槛）
                     IntradayOpportunitySection(vm: vm)
 
+                    // 0.25 同花顺主力异动策略（严格 7 项原始条件，未接入专有指标时如实标记）
+                    THSMomentumSection(vm: vm)
+
                     // 0.5 Top5 观察股（自动量化筛选，最多5只，不自动调用AI）
                     Top5WatchReportsSection(vm: vm)
 
@@ -999,6 +1002,88 @@ struct ManualModelPickerSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+private struct THSMomentumSection: View {
+    @ObservedObject var vm: AppViewModel
+    @State private var manualTarget: THSMomentumCandidate? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("同花顺主力异动策略")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                Spacer()
+                if let res = vm.thsMomentumResult {
+                    Text(res.thsFeedAvailable ? "完全达标 \(res.fullMatchedCount) 只" : "基础初筛 \(res.basicMatchedCount) 只")
+                        .font(.caption2.bold())
+                        .foregroundColor(res.thsFeedAvailable ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                }
+            }
+
+            if let res = vm.thsMomentumResult {
+                Text(res.thsFeedNote)
+                    .font(.caption2)
+                    .foregroundColor(res.thsFeedAvailable ? MimiTheme.textMuted : MimiTheme.warnAmber)
+
+                ForEach(res.items.prefix(8)) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("\(item.code) \(item.name)")
+                                .font(.caption.bold()).foregroundColor(.white)
+                            if item.isDualHit {
+                                Text("双策略命中")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .padding(.horizontal, 5).padding(.vertical, 2)
+                                    .background(MimiTheme.stockUp.opacity(0.25))
+                                    .foregroundColor(MimiTheme.stockUp)
+                                    .cornerRadius(4)
+                            }
+                            Spacer()
+                            Text(String(format: "¥%.2f (%+.2f%%)", item.price, item.pctChg))
+                                .font(.caption2.bold().monospacedDigit())
+                                .foregroundColor(MimiTheme.pnlColor(item.pctChg))
+                        }
+                        Text("流通市值 \(item.floatMvYi.map { String(format: "%.1f亿", $0) } ?? "--") · 增仓 \(item.mainInflowPct.map { String(format: "%.2f%%", $0) } ?? "未接入") · DDE \(item.ddeNetVolPct.map { String(format: "%.2f%%", $0) } ?? "未接入")")
+                            .font(.caption2.monospacedDigit()).foregroundColor(MimiTheme.textMuted)
+                        HStack {
+                            Text(item.thsDataAvailable ? item.secondaryNote : item.unavailableReason)
+                                .font(.system(size: 10))
+                                .foregroundColor(item.thsDataAvailable ? MimiTheme.okGreen : MimiTheme.warnAmber)
+                            Spacer()
+                            Button("手动AI研究") {
+                                manualTarget = item
+                            }
+                            .font(.caption2.bold())
+                            .foregroundColor(MimiTheme.accentBlue)
+                        }
+                    }
+                    .padding(8)
+                    .background(MimiTheme.bgMain)
+                    .cornerRadius(8)
+                }
+            } else {
+                Text("尚未执行同花顺主力异动扫描，点击上方「全市场扫描」或等待启动自动刷新。")
+                    .font(.caption2)
+                    .foregroundColor(MimiTheme.textMuted)
+            }
+        }
+        .cardStyle()
+        .sheet(item: $manualTarget) { item in
+            ManualModelPickerSheet(
+                title: "同花顺异动手动 AI 研究：\(item.code) \(item.name)",
+                vm: vm,
+                onConfirm: { models in
+                    _ = await vm.runManualJointResearch(
+                        code: item.code, name: item.name,
+                        topic: "同花顺主力异动二次验证与短线买点分析",
+                        selectedModels: models, forceRefresh: true
+                    )
+                }
+            )
         }
     }
 }

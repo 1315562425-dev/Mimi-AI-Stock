@@ -173,6 +173,14 @@ final class AppViewModel: ObservableObject {
     @Published var watchlistCenterItems: [WatchlistCenterItem] = []
     @Published var watchlistRefreshSummary: WatchlistRefreshSummary? = nil
     @Published var isRefreshingWatchlist: Bool = false
+    @Published var lowLurkItems: [LowLurkItem] = []
+    @Published var lowLurkArchivedItems: [LowLurkItem] = []
+    @Published var lowLurkStatusText: String = "冷启动/回前台自动检查刷新（仅量化，不调用大模型）"
+    @Published var dualRefreshSummaryText: String = ""
+    @Published var isRunningDualScan: Bool = false
+    @Published var thsMomentumResult: THSMomentumScanResult? = nil
+    @Published var dualStrategyHitCodes: Set<String> = []
+    private var lastDualRefreshDate: Date? = nil
 
     // 实盘/模拟双账户 V2 账本状态（严格隔离）
     @Published var paperLedgerOutcome: AccountReplayOutcome? = nil
@@ -251,6 +259,7 @@ final class AppViewModel: ObservableObject {
             refreshSingleStockLists()
             refreshTradeLedgers()
             restoreUnifiedPoolFromDB(database)
+            reloadLowLurkAndTHSFromDB()
         } catch {
             self.db = nil
             self.repo = nil
@@ -757,6 +766,136 @@ final class AppViewModel: ObservableObject {
     // MARK: - 盘中机会前台定时扫描（锁屏后台受 iOS 系统限制，不承诺后台每30秒持续扫描）
     func onForegroundResumed() {
         rescheduleIntradayTimer()
+        let now = Date()
+        let isColdStart = (lastDualRefreshDate == nil)
+        let isTrading = MarketRules.marketStatus(date: now, isTradingDay: repo?.isTradingDay() ?? true).isTrading
+        let elapsed = lastDualRefreshDate.map { now.timeIntervalSince($0) } ?? 99999
+        if isColdStart || (isTrading && elapsed >= 1800) {
+            Task { await runDualStrategyRefresh(force: false) }
+        }
+    }
+
+    func reloadLowLurkAndTHSFromDB() {
+        guard let db else { return }
+        let all = LowLurkEngine.loadPool(db: db, includeArchived: true)
+        lowLurkItems = all.filter { $0.status == "active" }
+        lowLurkArchivedItems = all.filter { $0.status == "archived" }
+        if let rows = try? db.query("SELECT DISTINCT code FROM dual_strategy_hits") {
+            dualStrategyHitCodes = Set(rows.compactMap { $0["code"] as? String })
+        }
+    }
+
+    func lowLurkHistory(code: String) -> [LowLurkHistoryEntry] {
+        guard let db else { return [] }
+        return LowLurkEngine.loadHistory(db: db, code: code)
+    }
+
+    func archiveLowLurkStock(code: String, reason: String) {
+        guard let db else { return }
+        LowLurkEngine.archiveStock(db: db, code: code, reason: reason)
+        reloadLowLurkAndTHSFromDB()
+    }
+
+    func restoreLowLurkStock(code: String) {
+        guard let db else { return }
+        LowLurkEngine.restoreStock(db: db, code: code)
+        reloadLowLurkAndTHSFromDB()
+    }
+
+    /// 双策略启动/回前台自动刷新：仅行情获取与量化扫描，绝不自动调用大模型
+    func runDualStrategyRefresh(force: Bool) async {
+        guard !isRunningDualScan, let db, let repo else { return }
+        isRunningDualScan = true
+        lowLurkStatusText = "正在刷新全市场低位潜伏与同花顺异动扫描..."
+        defer { isRunningDualScan = false }
+
+        let isTD = repo.isTradingDay()
+        let td = repo.lastCompletedTradingDay()
+        let spotRes = await repo.provider.spotAll(maxPages: 55, pageSize: 100, isTradingDay: isTD)
+        guard spotRes.ok, !spotRes.items.isEmpty else {
+            reloadLowLurkAndTHSFromDB()
+            lowLurkStatusText = "刷新失败：已保留上次有效潜伏池数据（标注过期）"
+            return
+        }
+
+        lastDualRefreshDate = Date()
+        let existingPool = Dictionary(uniqueKeysWithValues: LowLurkEngine.loadPool(db: db, includeArchived: true).map { ($0.code, $0) })
+        let secRankMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.rank) })
+        let secPctMap = Dictionary(uniqueKeysWithValues: hotSectors.map { ($0.name, $0.pctChg) })
+        var industryMap: [String: String] = [:]
+        if let rows = try? db.query("SELECT code, industry FROM stock_industry") {
+            for r in rows {
+                if let c = r["code"] as? String, let ind = r["industry"] as? String {
+                    industryMap[MarketRules.normalizeCode(c)] = ind
+                }
+            }
+        }
+
+        // 1. 先更新已在潜伏观察池中的全部股票，再从低价/低涨幅初选一批候选扫描新发现（控制请求量防止超时）
+        var targetCodes = Set(existingPool.keys)
+        let preCands = spotRes.items.filter { q in
+            let c = MarketRules.normalizeCode(q.code)
+            let b = MarketRules.boardOf(code: c)
+            return b != .bj && !MarketRules.isST(name: q.name) && q.price >= 3.0 && q.price <= 25.0 && abs(q.pctChg) <= 6.0 && q.amount >= 5.0e7
+        }.prefix(25)
+        for q in preCands { targetCodes.insert(MarketRules.normalizeCode(q.code)) }
+
+        let quoteMap = Dictionary(uniqueKeysWithValues: spotRes.items.map { (MarketRules.normalizeCode($0.code), $0) })
+        let acctEq = paperLedgerOutcome?.dashboard.totalAssets ?? 100_000.0
+        let acctCash = paperLedgerOutcome?.dashboard.availableCash ?? 100_000.0
+
+        var updatedItems: [LowLurkItem] = []
+        var newFoundCount = 0
+        var warnCount = 0
+
+        for code in targetCodes.sorted() {
+            var bars = (await repo.getHist(code: code, days: 250)).0
+            let q = quoteMap[code]
+            if let q, q.price > 0, let lastD = bars.last?.date, lastD < todayString {
+                bars.append(DailyBar(date: todayString, open: q.open, high: q.high, low: q.low, close: q.price, volume: q.volume, amount: q.amount, turnover: q.turnover, pctChg: q.pctChg))
+            }
+            let sec = industryMap[code] ?? ""
+            let ex = existingPool[code]
+            if let evaluated = LowLurkEngine.evaluate(
+                code: code,
+                name: q?.name ?? ex?.name ?? code,
+                bars: bars,
+                sectorRank: secRankMap[sec],
+                sectorPct: secPctMap[sec],
+                hasFundFlowData: false,
+                hasCatalystData: false,
+                existing: ex,
+                totalEquity: acctEq,
+                availCash: acctCash,
+                dataSource: spotRes.source,
+                dataUpdatedAt: spotRes.fetchedAt
+            ) {
+                updatedItems.append(evaluated)
+                if ex == nil { newFoundCount += 1 }
+                if evaluated.stage == .launchWarning || evaluated.stage == .launchConfirmed { warnCount += 1 }
+            }
+        }
+
+        LowLurkEngine.upsertPoolAndHistory(db: db, items: updatedItems, tradeDate: td)
+        let activeItems = LowLurkEngine.loadPool(db: db, includeArchived: false)
+        let activeByCode = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.code, $0) })
+
+        // 2. 同花顺主力异动全市场扫描（严格 7 项条件；未接入 THS 专有字段时如实标明）
+        let thsRes = THSMomentumStrategyEngine.scan(
+            tradeDate: td,
+            quotes: spotRes.items,
+            thsIndicatorsByCode: [:],
+            sectorByCode: industryMap,
+            hotRankMap: secRankMap,
+            lowLurkCodes: Set(activeByCode.keys),
+            dataSource: spotRes.source
+        )
+        THSMomentumStrategyEngine.saveSnapshots(db: db, result: thsRes, lurkItemsByCode: activeByCode)
+        thsMomentumResult = thsRes
+        reloadLowLurkAndTHSFromDB()
+
+        lowLurkStatusText = "最近刷新：\(spotRes.fetchedAt) · \(spotRes.source) · 有效池 \(lowLurkItems.count) 只"
+        dualRefreshSummaryText = "扫描 \(spotRes.items.count) 只 · 潜伏新增 \(newFoundCount) 只 · 预警/确认 \(warnCount) 只 · THS基础初筛 \(thsRes.basicMatchedCount) 只"
     }
 
     func onBackgroundEntered() {

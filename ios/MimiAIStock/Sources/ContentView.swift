@@ -49,8 +49,8 @@ enum MimiTheme {
 
 enum MimiRootTab: Int, CaseIterable, Identifiable {
     case home = 0
-    case watchlist = 1
-    case screener = 2
+    case screener = 1
+    case lowLurk = 2
     case holdings = 3
     case paper = 4
     case mine = 5
@@ -60,8 +60,8 @@ enum MimiRootTab: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .home: return "首页"
-        case .watchlist: return "自选"
         case .screener: return "智能选股"
+        case .lowLurk: return "低位潜伏"
         case .holdings: return "我的持仓"
         case .paper: return "模拟交易"
         case .mine: return "我的"
@@ -71,8 +71,8 @@ enum MimiRootTab: Int, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .home: return "house.fill"
-        case .watchlist: return "star.fill"
         case .screener: return "sparkles"
+        case .lowLurk: return "waveform.path.ecg"
         case .holdings: return "briefcase.fill"
         case .paper: return "arrow.left.arrow.right"
         case .mine: return "person.crop.circle"
@@ -106,15 +106,13 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == MimiRootTab.home.rawValue)
             }
 
-            NavigationStack {
-                WatchlistCenterView(vm: vm)
-            }
-            .opacity(selectedTab == MimiRootTab.watchlist.rawValue ? 1 : 0)
-            .allowsHitTesting(selectedTab == MimiRootTab.watchlist.rawValue)
-
             StockScreenerView(vm: vm)
                 .opacity(selectedTab == MimiRootTab.screener.rawValue ? 1 : 0)
                 .allowsHitTesting(selectedTab == MimiRootTab.screener.rawValue)
+
+            LowLurkView(vm: vm)
+                .opacity(selectedTab == MimiRootTab.lowLurk.rawValue ? 1 : 0)
+                .allowsHitTesting(selectedTab == MimiRootTab.lowLurk.rawValue)
 
             MyHoldingsView(vm: vm)
                 .opacity(selectedTab == MimiRootTab.holdings.rawValue ? 1 : 0)
@@ -420,7 +418,7 @@ private struct HomeView: View {
 
                     // 3. 今日正式精选卡片（点击进入 智能选股）
                     Button {
-                        selectedTab = 2
+                        selectedTab = MimiRootTab.screener.rawValue
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
