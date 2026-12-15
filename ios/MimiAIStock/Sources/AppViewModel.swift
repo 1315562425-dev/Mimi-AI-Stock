@@ -768,7 +768,7 @@ final class AppViewModel: ObservableObject {
         rescheduleIntradayTimer()
         let now = Date()
         let isColdStart = (lastDualRefreshDate == nil)
-        let isTrading = MarketRules.marketStatus(date: now, isTradingDay: repo?.isTradingDay() ?? true).isTrading
+        let isTrading = MarketRules.marketStatus(date: now, isTradingDay: repo?.isTradingDay() ?? true).canTradeLive
         let elapsed = lastDualRefreshDate.map { now.timeIntervalSince($0) } ?? 99999
         if isColdStart || (isTrading && elapsed >= 1800) {
             Task { await runDualStrategyRefresh(force: false) }
