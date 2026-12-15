@@ -66,7 +66,7 @@ public enum THSMomentumStrategyEngine {
             let code = MarketRules.normalizeCode(q.code)
             let board = MarketRules.boardOf(code: code)
             // 5. 非创业板；6. 非科创板；7. 非 ST/*ST
-            guard board != .chiNext, board != .star, !MarketRules.isST(name: q.name), !q.name.contains("退") else {
+            guard board != .chinext, board != .star, !MarketRules.isST(name: q.name), !q.name.contains("退") else {
                 continue
             }
             // 2. 今日涨幅 > 2%
