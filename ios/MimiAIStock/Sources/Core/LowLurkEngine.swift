@@ -225,7 +225,8 @@ public enum LowLurkEngine {
         let maxDD = max(existing?.maxDrawdownPct ?? 0, curDrawdown)
 
         let support = MarketRules.roundPrice(min(recentLo, ma20 * 0.97))
-        let resistance = MarketRules.roundPrice(max(boxHi, lastInd.high20Prev ?? close * 1.08))
+        let priorBoxHi = bars.dropLast().suffix(20).map { $0.high }.max() ?? close
+        let resistance = MarketRules.roundPrice(max(priorBoxHi, lastInd.high20Prev ?? close * 1.05))
         let stopLoss = MarketRules.roundPrice(max(0.01, support * 0.96))
         let tp1 = MarketRules.roundPrice(max(resistance, close * 1.12))
         let tp2 = MarketRules.roundPrice(close + max(0.01, close - stopLoss) * 3.0)
